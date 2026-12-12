@@ -21,7 +21,15 @@ import { useEffect, useMemo, useRef } from 'react'
 
 import { cn } from '@/lib/utils'
 
-export type HtmlContentVariant = 'inline' | 'isolated'
+/**
+ * - `inline`: strict DOMPurify defaults, rendered with prose typography.
+ * - `isolated`: rich admin HTML (styles, media, new-tab links) rendered in a
+ *   Shadow DOM so it cannot restyle the page.
+ * - `embedded`: the same rich sanitizing as `isolated`, rendered in the page
+ *   DOM so page CSS, theme variables and in-page anchors still reach it. Use it
+ *   for site chrome such as the footer.
+ */
+export type HtmlContentVariant = 'inline' | 'isolated' | 'embedded'
 
 interface HtmlContentProps {
   content: string
@@ -59,7 +67,7 @@ const isolatedContentBaseStyles = `
 </style>
 `
 
-const isolatedSanitizeOptions = {
+const richSanitizeOptions = {
   ADD_ATTR: [
     'allowfullscreen',
     'autoplay',
@@ -87,8 +95,15 @@ const isolatedSanitizeOptions = {
   FORCE_BODY: true,
 } satisfies Config
 
-function hardenExternalLinks(root: DocumentFragment): void {
-  root.querySelectorAll('a[target="_blank"]').forEach((link) => {
+function hardenRichHtml(html: string): string {
+  if (typeof document === 'undefined') {
+    return html
+  }
+
+  const template = document.createElement('template')
+  template.innerHTML = html
+
+  template.content.querySelectorAll('a[target="_blank"]').forEach((link) => {
     const rel = new Set(
       link.getAttribute('rel')?.split(/\s+/).filter(Boolean) ?? []
     )
@@ -97,28 +112,6 @@ function hardenExternalLinks(root: DocumentFragment): void {
     rel.add('noreferrer')
     link.setAttribute('rel', [...rel].join(' '))
   })
-}
-
-function hardenInlineHtml(html: string): string {
-  if (typeof document === 'undefined') {
-    return html
-  }
-
-  const template = document.createElement('template')
-  template.innerHTML = html
-  hardenExternalLinks(template.content)
-  return template.innerHTML
-}
-
-function hardenIsolatedHtml(html: string): string {
-  if (typeof document === 'undefined') {
-    return html
-  }
-
-  const template = document.createElement('template')
-  template.innerHTML = html
-
-  hardenExternalLinks(template.content)
 
   template.content.querySelectorAll('iframe').forEach((frame) => {
     frame.removeAttribute('srcdoc')
@@ -137,16 +130,11 @@ function sanitizeHtmlContent(
   content: string,
   variant: HtmlContentVariant
 ): string {
-  if (variant === 'isolated') {
-    const html = DOMPurify.sanitize(content, isolatedSanitizeOptions)
-
-    return hardenIsolatedHtml(html)
+  if (variant === 'inline') {
+    return DOMPurify.sanitize(content)
   }
 
-  const html = DOMPurify.sanitize(content, {
-    ADD_ATTR: ['target', 'rel'],
-  })
-  return hardenInlineHtml(html)
+  return hardenRichHtml(DOMPurify.sanitize(content, richSanitizeOptions))
 }
 
 function syncDarkClass(wrapper: HTMLElement): void {
@@ -210,6 +198,16 @@ export function HtmlContent(props: HtmlContentProps) {
 
   if (variant === 'isolated') {
     return <IsolatedHtmlContent className={props.className} html={html} />
+  }
+
+  if (variant === 'embedded') {
+    return (
+      <div
+        className={props.className}
+        // eslint-disable-next-line react/no-danger -- html is sanitized above
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    )
   }
 
   return (
