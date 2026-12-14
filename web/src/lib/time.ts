@@ -84,6 +84,19 @@ export function getNormalizedDateRange(
 }
 
 /**
+ * Calculate a date range from local midnight (00:00:00.000) to the current moment.
+ */
+export function getTodayDateRange(fromDate: Date = new Date()): {
+  start: Date
+  end: Date
+} {
+  const end = new Date(fromDate)
+  const start = getStartOfDay(end)
+
+  return { start, end }
+}
+
+/**
  * Calculate a rolling date range ending at the current moment.
  * Example: 1 day means the last 24 hours, not yesterday 00:00 to today 23:59.
  */

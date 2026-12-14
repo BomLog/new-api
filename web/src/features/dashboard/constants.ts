@@ -43,7 +43,10 @@ export const TIME_GRANULARITY_OPTIONS = [
   { label: 'Week', value: 'week' },
 ] as const
 
+export const TODAY_RANGE_DAYS = 0 as const
+
 export const TIME_RANGE_PRESETS = [
+  { label: 'Today', days: TODAY_RANGE_DAYS },
   { label: '1 Day', days: 1 },
   { label: '7 Days', days: 7 },
   { label: '14 Days', days: 14 },

@@ -30,9 +30,11 @@ import { getUserQuotaDataByUsers } from '@/features/dashboard/api'
 import {
   TIME_GRANULARITY_OPTIONS,
   TIME_RANGE_PRESETS,
+  TODAY_RANGE_DAYS,
 } from '@/features/dashboard/constants'
 import {
   getDefaultDays,
+  getPresetDateRange,
   saveGranularity,
   processUserChartData,
 } from '@/features/dashboard/lib'
@@ -41,7 +43,7 @@ import type {
   UserChartsFilters,
 } from '@/features/dashboard/types'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import type { TimeGranularity } from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
 
 let themeManagerPromise: Promise<
@@ -88,7 +90,7 @@ export function UserCharts(props: UserChartsProps) {
   const onFiltersChange = props.onFiltersChange
 
   const timeRange = useMemo(() => {
-    const { start, end } = getRollingDateRange(selectedRange)
+    const { start, end } = getPresetDateRange(selectedRange)
     return {
       start_timestamp: Math.floor(start.getTime() / 1000),
       end_timestamp: Math.floor(end.getTime() / 1000),
@@ -97,7 +99,12 @@ export function UserCharts(props: UserChartsProps) {
 
   const handleRangeChange = useCallback(
     (days: number) => {
-      onFiltersChange({ ...props.filters, selectedRange: days })
+      onFiltersChange({
+        ...props.filters,
+        selectedRange: days,
+        timeGranularity:
+          days === TODAY_RANGE_DAYS ? 'hour' : props.filters.timeGranularity,
+      })
     },
     [onFiltersChange, props.filters]
   )

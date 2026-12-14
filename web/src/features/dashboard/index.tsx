@@ -43,7 +43,7 @@ import {
 } from '@/components/ui/tooltip'
 import { formatQuota } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import type { TimeGranularity } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -57,9 +57,12 @@ import {
 } from './constants'
 import {
   buildDefaultDashboardFilters,
+  detectQuickRangeDays,
   getDefaultDays,
+  getPresetDateRange,
   getSavedChartPreferences,
   getSavedGranularity,
+  granularityForRangeDays,
   saveChartPreferences,
 } from './lib'
 import {
@@ -184,27 +187,13 @@ function PerformanceOverviewFallback() {
           <Skeleton className='h-8 w-28 rounded-lg' />
         </div>
       </div>
-      <div className='grid grid-cols-2 gap-2 p-3 sm:grid-cols-3 lg:grid-cols-6 sm:px-5'>
+      <div className='grid grid-cols-2 gap-2 p-3 sm:grid-cols-3 sm:px-5 lg:grid-cols-6'>
         {['m1', 'm2', 'm3', 'm4', 'm5', 'm6'].map((key) => (
           <Skeleton key={key} className='h-12 rounded-lg' />
         ))}
       </div>
     </div>
   )
-}
-
-function granularityForRangeDays(days: number): TimeGranularity {
-  if (days <= 1) return 'hour'
-  if (days >= 29) return 'week'
-  return 'day'
-}
-
-function detectQuickRangeDays(filters: DashboardFilters): number | null {
-  const start = filters.start_timestamp
-  const end = filters.end_timestamp
-  if (!start || !end) return null
-  const days = Math.round((end.getTime() - start.getTime()) / 86_400_000)
-  return TIME_RANGE_PRESETS.some((preset) => preset.days === days) ? days : null
 }
 
 function escapeCsvCell(value: string | number): string {
@@ -241,7 +230,8 @@ function exportModelSummaryCsv(data: QuotaDataItem[]): boolean {
       count: prev.count + (Number(item.count) || 0),
       quota: prev.quota + (Number(item.quota) || 0),
       tokens: prev.tokens + (Number(item.token_used) || 0),
-      cacheRead: prev.cacheRead + Math.max(0, Number(item.cache_read_tokens) || 0),
+      cacheRead:
+        prev.cacheRead + Math.max(0, Number(item.cache_read_tokens) || 0),
       cacheWrite:
         prev.cacheWrite + Math.max(0, Number(item.cache_creation_tokens) || 0),
     })
@@ -263,7 +253,8 @@ function exportModelSummaryCsv(data: QuotaDataItem[]): boolean {
     header.map(escapeCsvCell).join(','),
     ...rows.map(([model, s]) => {
       const denom = s.tokens + s.cacheRead
-      const hitPct = denom > 0 ? ((s.cacheRead / denom) * 100).toFixed(2) : '0.00'
+      const hitPct =
+        denom > 0 ? ((s.cacheRead / denom) * 100).toFixed(2) : '0.00'
       const costPerM = s.tokens > 0 ? (s.quota * 1_000_000) / s.tokens : 0
       return [
         model,
@@ -349,7 +340,7 @@ export function Dashboard() {
   }, [chartPreferences])
 
   const handleQuickRangeSelect = useCallback((days: number) => {
-    const { start, end } = getRollingDateRange(days)
+    const { start, end } = getPresetDateRange(days)
     setModelFilters((prev) => ({
       ...prev,
       start_timestamp: start,
@@ -358,12 +349,15 @@ export function Dashboard() {
     }))
   }, [])
 
-  const handleGranularitySelect = useCallback((granularity: TimeGranularity) => {
-    setModelFilters((prev) => ({
-      ...prev,
-      time_granularity: granularity,
-    }))
-  }, [])
+  const handleGranularitySelect = useCallback(
+    (granularity: TimeGranularity) => {
+      setModelFilters((prev) => ({
+        ...prev,
+        time_granularity: granularity,
+      }))
+    },
+    []
+  )
 
   const handleDataUpdate = useCallback(
     (data: QuotaDataItem[], loading: boolean) => {

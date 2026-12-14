@@ -30,6 +30,14 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { getUserModels } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { useAvailableApiAddresses } from '../../hooks/use-available-api-addresses'
+import {
+  buildCCSwitchURL,
+  isValidHttpUrl,
+  normalizeTokenKey,
+} from '../../lib/import-links'
+import { ApiAddressSelector } from './api-address-selector'
+
 const APP_CONFIGS = {
   claude: {
     label: 'Claude',
@@ -55,41 +63,6 @@ const APP_CONFIGS = {
 
 type AppType = keyof typeof APP_CONFIGS
 
-function getServerAddress(): string {
-  try {
-    const raw = localStorage.getItem('status')
-    if (raw) {
-      const status = JSON.parse(raw)
-      if (status.server_address) return status.server_address
-    }
-  } catch {
-    /* empty */
-  }
-  return window.location.origin
-}
-
-function buildCCSwitchURL(
-  app: string,
-  name: string,
-  models: Record<string, string>,
-  apiKey: string
-): string {
-  const serverAddress = getServerAddress()
-  const endpoint = app === 'codex' ? `${serverAddress}/v1` : serverAddress
-  const params = new URLSearchParams()
-  params.set('resource', 'provider')
-  params.set('app', app)
-  params.set('name', name)
-  params.set('endpoint', endpoint)
-  params.set('apiKey', apiKey)
-  for (const [k, v] of Object.entries(models)) {
-    if (v) params.set(k, v)
-  }
-  params.set('homepage', serverAddress)
-  params.set('enabled', 'true')
-  return `ccswitch://v1/import?${params.toString()}`
-}
-
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -98,9 +71,13 @@ interface Props {
 
 export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
+  const { addresses, serverAddress } = useAvailableApiAddresses()
+  const defaultAddress = addresses[0]?.url ?? ''
   const [app, setApp] = useState<AppType>('claude')
   const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
   const [models, setModels] = useState<Record<string, string>>({})
+  const [selectedAddress, setSelectedAddress] = useState<string | null>(null)
+  const apiAddress = selectedAddress ?? defaultAddress
 
   const { data: modelsData } = useQuery({
     queryKey: ['user-models-ccswitch'],
@@ -122,6 +99,8 @@ export function CCSwitchDialog(props: Props) {
       setApp('claude')
 
       setName(APP_CONFIGS.claude.defaultName)
+
+      setSelectedAddress(null)
     }
   }, [props.open])
 
@@ -135,14 +114,23 @@ export function CCSwitchDialog(props: Props) {
   }
 
   const handleSubmit = () => {
+    if (!isValidHttpUrl(apiAddress)) {
+      toast.warning(t('Please enter a valid API address'))
+      return
+    }
     if (!models.model) {
       toast.warning(t('Please select a primary model'))
       return
     }
-    const key = props.tokenKey.startsWith('sk-')
-      ? props.tokenKey
-      : `sk-${props.tokenKey}`
-    const url = buildCCSwitchURL(app, name, models, key)
+    const key = normalizeTokenKey(props.tokenKey)
+    const url = buildCCSwitchURL({
+      app,
+      name,
+      models,
+      apiKey: key,
+      apiAddress,
+      homepage: serverAddress || apiAddress,
+    })
     window.open(url, '_blank')
     props.onOpenChange(false)
   }
@@ -165,6 +153,13 @@ export function CCSwitchDialog(props: Props) {
       }
     >
       <div className='space-y-4'>
+        <ApiAddressSelector
+          id='cc-switch-api-address'
+          value={apiAddress}
+          onChange={setSelectedAddress}
+          addresses={addresses}
+        />
+
         <div className='space-y-2'>
           <Label>{t('Application')}</Label>
           <RadioGroup

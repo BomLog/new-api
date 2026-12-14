@@ -21,6 +21,8 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { STATUS_QUERY_KEY, type StatusData } from '@/lib/status-query'
+
 import { CCSwitchDialog } from '../cc-switch-dialog'
 
 let queryClient: QueryClient
@@ -33,16 +35,24 @@ beforeEach(() => {
 
 afterEach(() => {
   queryClient.clear()
+  vi.restoreAllMocks()
 })
 
-function renderDialog(models = ['gpt-5.4', 'claude-sonnet-4-6']) {
+function renderDialog(
+  models = ['gpt-5.4', 'claude-sonnet-4-6'],
+  status?: StatusData,
+  onOpenChange = vi.fn()
+) {
   queryClient.setQueryData(['user-models-ccswitch'], {
     success: true,
     data: models,
   })
+  if (status) {
+    queryClient.setQueryData(STATUS_QUERY_KEY, status)
+  }
   render(
     <QueryClientProvider client={queryClient}>
-      <CCSwitchDialog open onOpenChange={vi.fn()} tokenKey='test-only' />
+      <CCSwitchDialog open onOpenChange={onOpenChange} tokenKey='test-only' />
     </QueryClientProvider>
   )
 }
@@ -123,5 +133,148 @@ describe('CC Switch model selection', () => {
 
     expect(input).toHaveValue('Development')
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('lets users choose a configured API address, test latency, and import with the selected endpoint', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }))
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+    const onOpenChange = vi.fn()
+
+    renderDialog(
+      ['gpt-5.4', 'claude-sonnet-4-6'],
+      {
+        server_address: 'https://console.example.com',
+        api_info_enabled: true,
+        api_info: [
+          {
+            route: 'Global',
+            description: 'Global route',
+            url: 'https://global.example.com/v1',
+            color: 'blue',
+          },
+          {
+            route: 'Asia',
+            description: 'Asia route',
+            url: 'https://asia.example.com/v1',
+            color: 'green',
+          },
+        ],
+      },
+      onOpenChange
+    )
+
+    const user = userEvent.setup()
+    expect(screen.getByText('https://global.example.com/v1')).toBeVisible()
+
+    // Switch to the second configured route
+    await user.click(screen.getByRole('combobox', { name: 'API Address' }))
+    await user.click(await screen.findByRole('option', { name: /Asia/ }))
+    expect(screen.getByText('https://asia.example.com/v1')).toBeVisible()
+
+    // Test the selected API address
+    await user.click(screen.getByRole('button', { name: 'Test Address' }))
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://asia.example.com/v1',
+        expect.objectContaining({ mode: 'no-cors' })
+      )
+    )
+    expect(
+      (await screen.findAllByText(/\d+ms/)).some((el) => el.isConnected)
+    ).toBe(true)
+
+    // Pick a primary model and submit
+    const modelInput = screen.getByRole('combobox', { name: 'Primary Model' })
+    await user.click(modelInput)
+    await user.click(
+      await screen.findByRole('option', { name: 'claude-sonnet-4-6' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    const openedUrl = new URL(String(openSpy.mock.calls[0]?.[0]))
+    expect(openedUrl.protocol).toBe('ccswitch:')
+    expect(openedUrl.searchParams.get('endpoint')).toBe(
+      'https://asia.example.com'
+    )
+    expect(openedUrl.searchParams.get('homepage')).toBe(
+      'https://console.example.com'
+    )
+    expect(openedUrl.searchParams.get('apiKey')).toBe('sk-test-only')
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('supports custom API URL entry and reports unreachable endpoints when testing fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network error'))
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+    renderDialog(['gpt-5.4'], {
+      server_address: 'https://console.example.com',
+      api_info: [],
+    })
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('combobox', { name: 'API Address' }))
+    await user.click(await screen.findByRole('option', { name: 'Custom URL' }))
+
+    const customInput = screen.getByRole('textbox', {
+      name: 'Custom API Address',
+    })
+    await user.clear(customInput)
+    await user.type(customInput, 'https://custom.example.com/proxy')
+
+    await user.click(screen.getByRole('button', { name: 'Test Address' }))
+    expect(await screen.findByText('Unreachable')).toBeVisible()
+
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    const modelInput = screen.getByRole('combobox', { name: 'Primary Model' })
+    await user.click(modelInput)
+    await user.click(await screen.findByRole('option', { name: 'gpt-5.4' }))
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+
+    const openedUrl = new URL(String(openSpy.mock.calls[0]?.[0]))
+    expect(openedUrl.searchParams.get('endpoint')).toBe(
+      'https://custom.example.com/proxy/v1'
+    )
+  })
+
+  it('tests all configured routes when Test All is clicked', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }))
+
+    renderDialog(['gpt-5.4'], {
+      api_info_enabled: true,
+      api_info: [
+        {
+          route: 'Route A',
+          description: '',
+          url: 'https://a.example.com',
+          color: 'blue',
+        },
+        {
+          route: 'Route B',
+          description: '',
+          url: 'https://b.example.com',
+          color: 'green',
+        },
+      ],
+    })
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Test All' }))
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://a.example.com',
+        expect.objectContaining({ mode: 'no-cors' })
+      )
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://b.example.com',
+        expect.objectContaining({ mode: 'no-cors' })
+      )
+    })
   })
 })

@@ -24,6 +24,7 @@ import {
   TIME_GRANULARITY_STORAGE_KEY,
   TIME_RANGE_PRESETS,
   TIME_RANGE_BY_GRANULARITY,
+  TODAY_RANGE_DAYS,
 } from '@/features/dashboard/constants'
 import type {
   ConsumptionDistributionChartType,
@@ -31,7 +32,11 @@ import type {
   DashboardFilters,
   ModelAnalyticsChartTab,
 } from '@/features/dashboard/types'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import {
+  getRollingDateRange,
+  getTodayDateRange,
+  type TimeGranularity,
+} from '@/lib/time'
 
 function isTimeGranularity(value: unknown): value is TimeGranularity {
   return value === 'hour' || value === 'day' || value === 'week'
@@ -140,10 +145,69 @@ export function getDefaultDays(granularity?: TimeGranularity): number {
   return TIME_RANGE_BY_GRANULARITY[getSavedGranularity(granularity)]
 }
 
+function isSameCalendarDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  )
+}
+
+function isTodayDateRange(start: Date, end: Date, now: Date): boolean {
+  return (
+    start.getHours() === 0 &&
+    start.getMinutes() === 0 &&
+    start.getSeconds() === 0 &&
+    start.getMilliseconds() === 0 &&
+    end.getTime() >= start.getTime() &&
+    isSameCalendarDay(start, end) &&
+    isSameCalendarDay(start, now)
+  )
+}
+
+export function getPresetDateRange(
+  days: number,
+  fromDate: Date = new Date()
+): { start: Date; end: Date } {
+  if (days === TODAY_RANGE_DAYS) {
+    return getTodayDateRange(fromDate)
+  }
+  return getRollingDateRange(days, fromDate)
+}
+
+export function granularityForRangeDays(days: number): TimeGranularity {
+  if (days <= 1) return 'hour'
+  if (days >= 29) return 'week'
+  return 'day'
+}
+
+export function detectQuickRangeDays(
+  filters: DashboardFilters | undefined,
+  now: Date = new Date()
+): number | null {
+  const start = filters?.start_timestamp
+  const end = filters?.end_timestamp
+  if (!start || !end) return null
+  if (isTodayDateRange(start, end, now)) {
+    return TODAY_RANGE_DAYS
+  }
+  const diffMs = end.getTime() - start.getTime()
+  if (diffMs <= 0) return null
+  const days = Math.round(diffMs / 86_400_000)
+  if (days <= 0 || Math.abs(diffMs - days * 86_400_000) > 3_600_000) {
+    return null
+  }
+  return TIME_RANGE_PRESETS.some(
+    (preset) => preset.days > 0 && preset.days === days
+  )
+    ? days
+    : null
+}
+
 export function buildDefaultDashboardFilters(
   preferences: DashboardChartPreferences = getSavedChartPreferences()
 ): DashboardFilters {
-  const { start, end } = getRollingDateRange(preferences.defaultTimeRangeDays)
+  const { start, end } = getPresetDateRange(preferences.defaultTimeRangeDays)
   return {
     ...EMPTY_DASHBOARD_FILTERS,
     start_timestamp: start,

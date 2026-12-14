@@ -100,7 +100,7 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
       className={cn('flex flex-col gap-3', props.className)}
     >
       <div className='flex items-center justify-between gap-3'>
-        <p className='text-muted-foreground text-xs' aria-live='polite'>
+        <p className='text-muted-foreground text-sm' aria-live='polite'>
           {isInheriting
             ? t('Using the complete global Auto order ({{count}} groups)', {
                 count: props.globalOptions.length,
@@ -150,7 +150,7 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
         <ol
           data-slot='global-auto-order'
           aria-label={t('Inherit global Auto order')}
-          className='flex max-h-24 flex-wrap content-start gap-1.5 overflow-y-auto'
+          className='flex max-h-32 flex-wrap content-start gap-2 overflow-y-auto'
         >
           {props.globalOptions.map((option, index) => (
             <li key={option.value} className='flex min-w-0 items-center gap-1'>
@@ -166,18 +166,18 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
               <span
                 data-slot='global-auto-order-chip'
                 title={option.desc}
-                className='bg-muted/30 flex min-w-0 items-center gap-1.5 rounded-md border px-2 py-1'
+                className='bg-muted/30 flex min-w-0 items-center gap-1.5 rounded-md border px-2.5 py-1.5'
               >
                 <span
                   data-slot='global-auto-order-index'
                   aria-hidden='true'
-                  className='bg-primary/10 text-primary flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold tabular-nums'
+                  className='bg-primary/10 text-primary flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums'
                 >
                   {index + 1}
                 </span>
                 <span
                   data-slot='global-auto-order-name'
-                  className='max-w-40 truncate text-xs font-medium'
+                  className='max-w-48 truncate text-sm font-medium'
                 >
                   {option.label}
                 </span>

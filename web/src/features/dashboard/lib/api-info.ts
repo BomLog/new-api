@@ -34,20 +34,34 @@ export function getLatencyColorClass(latency: number): string {
 /**
  * Test URL latency
  */
-export async function testUrlLatency(url: string): Promise<PingStatus> {
+export async function testUrlLatency(
+  url: string,
+  timeoutMs = 10_000
+): Promise<PingStatus> {
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : undefined
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : undefined
   try {
     const startTime = performance.now()
     await fetch(url, {
       method: 'HEAD',
       mode: 'no-cors',
       cache: 'no-cache',
+      signal: controller?.signal,
     })
     const endTime = performance.now()
     const latency = Math.round(endTime - startTime)
 
     return { latency, testing: false, error: false }
-  } catch (_error) {
+  } catch {
     return { latency: null, testing: false, error: true }
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
   }
 }
 

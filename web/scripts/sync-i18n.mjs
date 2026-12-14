@@ -60,6 +60,7 @@ const BRAND_AND_LITERAL_KEYS = new Set([
   'JustSong',
   'LingYiWanWu',
   'LinuxDO',
+  'Magpie',
   'MjProxy',
   'MjProxyPlus',
   'MiniMax',

@@ -348,33 +348,33 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
       : 'all'
 
   let rightPanelBody: ReactNode = (
-    <p className='text-muted-foreground py-12 text-center text-xs'>
+    <p className='text-muted-foreground py-12 text-center text-sm'>
       {t('No group found.')}
     </p>
   )
   if (activeVendor) {
     rightPanelBody = (
       <>
-        <div className='border-border/60 bg-muted/15 flex items-center justify-between gap-2 border-b px-3.5 py-2'>
-          <span className='flex min-w-0 items-center gap-2 text-xs font-semibold'>
+        <div className='border-border/60 bg-muted/15 flex items-center justify-between gap-2 border-b px-4 py-2.5'>
+          <span className='flex min-w-0 items-center gap-2 text-sm font-semibold'>
             {activeVendor.id === OTHER_VENDOR_TAB_ID ? (
               <Layers
-                className='text-muted-foreground size-4 shrink-0'
+                className='text-muted-foreground size-4.5 shrink-0'
                 aria-hidden='true'
               />
             ) : (
-              renderModelOrVendorIcon(activeVendor.iconKey, 16)
+              renderModelOrVendorIcon(activeVendor.iconKey, 18)
             )}
             <span className='truncate'>{activeVendor.name}</span>
           </span>
-          <span className='text-muted-foreground shrink-0 text-[11px]'>
+          <span className='text-muted-foreground shrink-0 text-xs font-medium'>
             {t('{{count}} channels / groups', {
               count: activeVendor.groups.length,
             })}
           </span>
         </div>
 
-        <div className='min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5'>
+        <div className='min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3'>
           {activeVendor.groups.map(({ option, models }) => {
             const isSelected = props.selectedGroup === option.value
             const isRecommended = recommendedGroupValue === option.value
@@ -412,33 +412,33 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                   data-slot='vendor-channel-option'
                   data-group-value={option.value}
                   onClick={() => handleSelectGroup(option.value)}
-                  className='flex w-full items-start gap-2.5 p-3 pb-2 text-left'
+                  className='flex w-full items-start gap-3 p-3.5 pb-2.5 text-left'
                 >
                   <span
                     aria-hidden='true'
                     className={cn(
-                      'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+                      'mt-1 flex size-4.5 shrink-0 items-center justify-center rounded-full border transition-colors',
                       isSelected
                         ? 'border-primary bg-primary text-primary-foreground'
                         : 'border-muted-foreground/35'
                     )}
                   >
                     {isSelected ? (
-                      <Check className='size-2.5 stroke-[3]' />
+                      <Check className='size-3 stroke-[3]' />
                     ) : null}
                   </span>
 
-                  <span className='min-w-0 flex-1 space-y-1'>
+                  <span className='min-w-0 flex-1 space-y-1.5'>
                     <span className='flex items-center justify-between gap-2'>
-                      <span className='flex min-w-0 items-center gap-1.5'>
-                        <span className='truncate text-sm font-medium'>
+                      <span className='flex min-w-0 items-center gap-2'>
+                        <span className='truncate text-base font-semibold'>
                           {option.label}
                         </span>
                         {isRecommended ? (
                           <Badge
                             variant='secondary'
                             data-slot='recommended-channel-badge'
-                            className='h-4 shrink-0 rounded border border-emerald-500/30 bg-emerald-500/12 px-1.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300'
+                            className='h-5 shrink-0 rounded border border-emerald-500/30 bg-emerald-500/12 px-2 text-xs font-medium text-emerald-700 dark:text-emerald-300'
                           >
                             {t('Recommended')}
                           </Badge>
@@ -448,14 +448,14 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                     </span>
 
                     {showDesc ? (
-                      <span className='text-muted-foreground block truncate text-xs'>
+                      <span className='text-muted-foreground line-clamp-2 block text-sm leading-snug'>
                         {option.desc}
                       </span>
                     ) : null}
 
                     {models.length > 0 ||
                     (groupTotalSummary && groupTotalSummary.totalModels > 0) ? (
-                      <span className='text-muted-foreground flex flex-wrap items-center gap-1.5 text-[11px]'>
+                      <span className='text-muted-foreground flex flex-wrap items-center gap-2 text-xs'>
                         {models.length > 0 ? (
                           <span>
                             {t('{{count}} models', { count: models.length })}
@@ -465,13 +465,13 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                         groupTotalSummary.totalModels > models.length ? (
                           <>
                             <span>·</span>
-                            <span className='inline-flex items-center gap-1'>
+                            <span className='inline-flex items-center gap-1.5'>
                               <span>
                                 {t('All models')}:{' '}
                                 {groupTotalSummary.totalModels}
                               </span>
                               {extraVendorsCount > 0 ? (
-                                <span className='inline-flex items-center gap-0.5'>
+                                <span className='inline-flex items-center gap-1'>
                                   {groupTotalSummary.vendors
                                     .slice(0, 4)
                                     .map((vendorMeta) => (
@@ -481,7 +481,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                                       >
                                         {renderModelOrVendorIcon(
                                           vendorMeta.iconKey,
-                                          11
+                                          14
                                         )}
                                       </span>
                                     ))}
@@ -496,15 +496,15 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                 </button>
 
                 {visibleModels.length > 0 ? (
-                  <div className='flex flex-wrap items-center gap-1 px-3 pt-0.5 pb-2.5 pl-9'>
+                  <div className='flex flex-wrap items-center gap-1.5 px-3.5 pt-1 pb-3 pl-11'>
                     {visibleModels.map((model) => (
                       <Badge
                         key={model.name}
                         variant='secondary'
-                        className='h-5 gap-1 rounded px-1.5 font-mono text-[10px] font-normal'
+                        className='h-6 gap-1.5 rounded-md px-2 font-mono text-xs font-normal'
                       >
-                        {renderModelOrVendorIcon(model.iconKey, 12)}
-                        <span className='max-w-36 truncate'>{model.name}</span>
+                        {renderModelOrVendorIcon(model.iconKey, 14)}
+                        <span className='max-w-56 truncate'>{model.name}</span>
                       </Badge>
                     ))}
                     {hiddenCount > 0 ? (
@@ -512,12 +512,15 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                         type='button'
                         data-slot='expand-channel-models'
                         onClick={() => toggleCardExpanded(cardKey)}
-                        className='text-primary hover:bg-primary/10 inline-flex h-5 items-center gap-0.5 rounded px-1.5 text-[10px] font-medium transition-colors'
+                        className='text-primary hover:bg-primary/10 inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors'
                       >
                         {isExpanded ? (
                           <>
                             <span>{t('Collapse')}</span>
-                            <ChevronUp className='size-3' aria-hidden='true' />
+                            <ChevronUp
+                              className='size-3.5'
+                              aria-hidden='true'
+                            />
                           </>
                         ) : (
                           <>
@@ -525,7 +528,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                               +{hiddenCount} {t('Expand')}
                             </span>
                             <ChevronDown
-                              className='size-3'
+                              className='size-3.5'
                               aria-hidden='true'
                             />
                           </>
@@ -542,7 +545,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
     )
   } else if (isLoading) {
     rightPanelBody = (
-      <div className='text-muted-foreground flex flex-1 items-center justify-center gap-2 py-12 text-xs'>
+      <div className='text-muted-foreground flex flex-1 items-center justify-center gap-2 py-12 text-sm'>
         <Loader2 className='size-4 animate-spin' aria-hidden='true' />
         {t('Loading model vendors...')}
       </div>
@@ -554,11 +557,11 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
     mainBody = (
       <div
         data-slot='group-all-models-view'
-        className='flex max-h-96 min-h-0 flex-1 flex-col lg:max-h-none'
+        className='flex max-h-[28rem] min-h-0 flex-1 flex-col lg:max-h-none'
       >
-        <div className='border-border/60 bg-muted/15 space-y-2 border-b px-3 py-2.5'>
+        <div className='border-border/60 bg-muted/15 space-y-2.5 border-b px-4 py-3'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
-            <div className='flex min-w-0 items-center gap-1.5 text-xs font-semibold'>
+            <div className='flex min-w-0 items-center gap-2 text-sm font-semibold'>
               {activeHeaderIcon}
               <span className='truncate'>{activeHeaderLabel}</span>
               <span className='text-muted-foreground font-normal'>·</span>
@@ -568,16 +571,16 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
               </span>
             </div>
 
-            <div className='border-border/70 bg-background/85 flex w-full items-center gap-1.5 rounded-lg border px-2.5 sm:w-44'>
+            <div className='border-border/70 bg-background/85 flex w-full items-center gap-1.5 rounded-lg border px-2.5 sm:w-56'>
               <Search
                 aria-hidden='true'
-                className='text-muted-foreground size-3.5 shrink-0'
+                className='text-muted-foreground size-4 shrink-0'
               />
               <Input
                 value={modelsDrawerSearch}
                 onChange={(e) => setModelsDrawerSearch(e.target.value)}
                 placeholder={t('Search models...')}
-                className='h-6 border-0 bg-transparent px-0 text-xs shadow-none focus-visible:ring-0'
+                className='h-8 border-0 bg-transparent px-0 text-sm shadow-none focus-visible:ring-0'
               />
               {modelsDrawerSearch ? (
                 <button
@@ -586,7 +589,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                   aria-label={t('Clear')}
                   className='text-muted-foreground hover:text-foreground rounded p-0.5'
                 >
-                  <X className='size-3' aria-hidden='true' />
+                  <X className='size-3.5' aria-hidden='true' />
                 </button>
               ) : null}
             </div>
@@ -594,19 +597,19 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
 
           {selectedGroupModelsSummary &&
           selectedGroupModelsSummary.vendors.length > 1 ? (
-            <div className='flex flex-wrap items-center gap-1'>
+            <div className='flex flex-wrap items-center gap-1.5'>
               <button
                 type='button'
                 onClick={() => setModelsDrawerVendor('all')}
                 className={cn(
-                  'inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors',
+                  'inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors',
                   activeDrawerVendor === 'all'
                     ? 'border-primary/60 bg-primary/12 text-foreground font-medium'
-                    : 'border-border/65 bg-background/70 text-muted-foreground hover:text-foreground'
+                    : 'border-border/65 bg-background/70 text-foreground/80 hover:text-foreground'
                 )}
               >
                 <span>{t('All models')}</span>
-                <span className='font-mono text-[10px]'>
+                <span className='font-mono text-xs'>
                   {selectedGroupModelsSummary.totalModels}
                 </span>
               </button>
@@ -616,32 +619,30 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                   type='button'
                   onClick={() => setModelsDrawerVendor(vendorMeta.id)}
                   className={cn(
-                    'inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors',
+                    'inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors',
                     activeDrawerVendor === vendorMeta.id
                       ? 'border-primary/60 bg-primary/12 text-foreground font-medium'
-                      : 'border-border/65 bg-background/70 text-muted-foreground hover:text-foreground'
+                      : 'border-border/65 bg-background/70 text-foreground/80 hover:text-foreground'
                   )}
                 >
-                  {renderModelOrVendorIcon(vendorMeta.iconKey, 12)}
+                  {renderModelOrVendorIcon(vendorMeta.iconKey, 14)}
                   <span>{vendorMeta.name}</span>
-                  <span className='font-mono text-[10px]'>
-                    {vendorMeta.count}
-                  </span>
+                  <span className='font-mono text-xs'>{vendorMeta.count}</span>
                 </button>
               ))}
             </div>
           ) : null}
         </div>
 
-        <div className='min-h-0 flex-1 overflow-y-auto p-2.5'>
+        <div className='min-h-0 flex-1 overflow-y-auto p-3'>
           {drawerFilteredModels.length === 0 ? (
-            <p className='text-muted-foreground py-12 text-center text-xs'>
+            <p className='text-muted-foreground py-12 text-center text-sm'>
               {selectedGroupModelsSummary?.totalModels
                 ? t('No models found')
                 : t('No models available')}
             </p>
           ) : (
-            <div className='grid gap-1.5 sm:grid-cols-2'>
+            <div className='grid gap-2 sm:grid-cols-2'>
               {drawerFilteredModels.map((model) => {
                 const ctxBadge = formatContextLengthBadge(model.contextLength)
                 let billingLabel: string | null = null
@@ -655,19 +656,19 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                   <div
                     key={model.name}
                     data-slot='group-model-item'
-                    className='border-border/60 bg-background/80 hover:border-border flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors'
+                    className='border-border/60 bg-background/80 hover:border-border flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 transition-colors'
                   >
-                    <div className='flex min-w-0 items-center gap-2'>
-                      {renderModelOrVendorIcon(model.iconKey, 15)}
-                      <div className='min-w-0'>
+                    <div className='flex min-w-0 items-center gap-2.5'>
+                      {renderModelOrVendorIcon(model.iconKey, 16)}
+                      <div className='min-w-0 space-y-0.5'>
                         <div
-                          className='truncate font-mono text-xs font-medium'
+                          className='truncate font-mono text-sm font-medium'
                           title={model.name}
                         >
                           {model.name}
                         </div>
                         {billingLabel || ctxBadge ? (
-                          <div className='text-muted-foreground flex items-center gap-1.5 text-[10px]'>
+                          <div className='text-muted-foreground flex items-center gap-2 text-xs'>
                             {billingLabel ? <span>{billingLabel}</span> : null}
                             {ctxBadge ? (
                               <span className='font-mono'>{ctxBadge}</span>
@@ -680,8 +681,8 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                       value={model.name}
                       size='icon'
                       variant='ghost'
-                      className='text-muted-foreground hover:text-foreground size-6'
-                      iconClassName='size-3'
+                      className='text-muted-foreground hover:text-foreground size-7'
+                      iconClassName='size-3.5'
                       aria-label={model.name}
                     />
                   </div>
@@ -694,30 +695,30 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
     )
   } else if (trimmedSearch) {
     mainBody = (
-      <div className='max-h-80 min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5 lg:max-h-none'>
+      <div className='max-h-96 min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3 lg:max-h-none'>
         {autoMatchesSearch && autoOption ? (
           <button
             type='button'
             disabled={props.disabled}
             onClick={() => handleSelectGroup(autoOption.value)}
             className={cn(
-              'flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors',
+              'flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors',
               isAutoSelected
                 ? 'border-primary/65 bg-primary/10'
                 : 'border-border/65 bg-background/80 hover:border-primary/45 hover:bg-accent/50'
             )}
           >
-            <span className='flex min-w-0 items-center gap-2'>
+            <span className='flex min-w-0 items-center gap-2.5'>
               <Sparkles
-                className='text-primary size-4 shrink-0'
+                className='text-primary size-4.5 shrink-0'
                 aria-hidden='true'
               />
               <span className='min-w-0'>
-                <span className='block truncate text-sm font-medium'>
+                <span className='block truncate text-base font-semibold'>
                   {autoOption.label}
                 </span>
                 {autoOption.desc ? (
-                  <span className='text-muted-foreground block truncate text-xs'>
+                  <span className='text-muted-foreground block truncate text-sm'>
                     {autoOption.desc}
                   </span>
                 ) : null}
@@ -740,7 +741,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
               disabled={props.disabled}
               onClick={() => handleSelectGroup(option.value)}
               className={cn(
-                'flex w-full items-start gap-2.5 rounded-xl border p-3 text-left transition-colors',
+                'flex w-full items-start gap-3 rounded-xl border p-3.5 text-left transition-colors',
                 isSelected
                   ? 'border-primary/65 bg-primary/10'
                   : 'border-border/65 bg-background/80 hover:border-primary/45 hover:bg-accent/50'
@@ -749,24 +750,24 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
               <span
                 aria-hidden='true'
                 className={cn(
-                  'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border',
+                  'mt-1 flex size-4.5 shrink-0 items-center justify-center rounded-full border',
                   isSelected
                     ? 'border-primary bg-primary text-primary-foreground'
                     : 'border-muted-foreground/35'
                 )}
               >
-                {isSelected ? <Check className='size-2.5 stroke-[3]' /> : null}
+                {isSelected ? <Check className='size-3 stroke-[3]' /> : null}
               </span>
-              <span className='min-w-0 flex-1 space-y-1.5'>
+              <span className='min-w-0 flex-1 space-y-2'>
                 <span className='flex items-center justify-between gap-2'>
-                  <span className='flex min-w-0 items-center gap-1.5'>
-                    {renderModelOrVendorIcon(vendorIconKey, 15)}
-                    <span className='truncate text-sm font-medium'>
+                  <span className='flex min-w-0 items-center gap-2'>
+                    {renderModelOrVendorIcon(vendorIconKey, 16)}
+                    <span className='truncate text-base font-semibold'>
                       {option.label}
                     </span>
                     <Badge
                       variant='secondary'
-                      className='h-4 rounded px-1.5 text-[10px] font-normal'
+                      className='h-5 rounded px-2 text-xs font-normal'
                     >
                       {vendorName}
                     </Badge>
@@ -774,15 +775,15 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                   <GroupRatioBadge ratio={option.ratio} />
                 </span>
                 {models.length > 0 ? (
-                  <span className='flex flex-wrap gap-1'>
+                  <span className='flex flex-wrap gap-1.5'>
                     {models.slice(0, CARD_MODEL_PREVIEW_LIMIT).map((model) => (
                       <Badge
                         key={model.name}
                         variant='secondary'
-                        className='h-5 gap-1 rounded px-1.5 font-mono text-[10px] font-normal'
+                        className='h-6 gap-1.5 rounded-md px-2 font-mono text-xs font-normal'
                       >
-                        {renderModelOrVendorIcon(model.iconKey, 12)}
-                        <span className='max-w-36 truncate'>{model.name}</span>
+                        {renderModelOrVendorIcon(model.iconKey, 14)}
+                        <span className='max-w-56 truncate'>{model.name}</span>
                       </Badge>
                     ))}
                   </span>
@@ -793,7 +794,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
         })}
 
         {!autoMatchesSearch && searchResults.length === 0 ? (
-          <p className='text-muted-foreground py-12 text-center text-xs'>
+          <p className='text-muted-foreground py-12 text-center text-sm'>
             {t('No group found.')}
           </p>
         ) : null}
@@ -803,9 +804,9 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
     mainBody = (
       <div className='flex min-h-0 flex-1 flex-col sm:flex-row'>
         {showVendorSidebar ? (
-          <div className='border-border/65 bg-muted/20 flex shrink-0 flex-col border-b sm:w-44 sm:border-r sm:border-b-0'>
+          <div className='border-border/65 bg-muted/20 flex shrink-0 flex-col border-b sm:w-52 sm:border-r sm:border-b-0'>
             {autoOption ? (
-              <div className='border-border/60 border-b p-2'>
+              <div className='border-border/60 border-b p-2.5'>
                 <button
                   type='button'
                   disabled={props.disabled}
@@ -815,13 +816,13 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                     isAutoSelected ? 'trigger' : undefined
                   }
                   className={cn(
-                    'relative flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-all',
+                    'relative flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left text-sm transition-all',
                     isAutoSelected
                       ? cn(
                           AUTO_GROUP_FRAME_CLASS_NAME,
-                          'bg-primary/12 text-foreground font-medium'
+                          'bg-primary/12 text-foreground font-semibold'
                         )
-                      : 'border-transparent text-foreground/85 hover:bg-accent/60'
+                      : 'border-transparent text-foreground/90 hover:bg-accent/60'
                   )}
                 >
                   {isAutoSelected && (
@@ -831,14 +832,14 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                   )}
                   <span className='flex min-w-0 items-center gap-2'>
                     <Sparkles
-                      className='text-primary size-3.5 shrink-0'
+                      className='text-primary size-4 shrink-0'
                       aria-hidden='true'
                     />
                     <span className='truncate'>{autoOption.label}</span>
                   </span>
                   <Badge
                     variant='secondary'
-                    className='h-4 shrink-0 rounded px-1 text-[10px] font-normal'
+                    className='h-5 shrink-0 rounded px-1.5 text-xs font-normal'
                   >
                     {t('Auto')}
                   </Badge>
@@ -849,7 +850,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
             <div
               role='tablist'
               aria-label={t('Select model vendor')}
-              className='flex min-h-0 flex-1 gap-1 overflow-x-auto p-2 sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto'
+              className='flex min-h-0 flex-1 gap-1.5 overflow-x-auto p-2.5 sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto'
             >
               {allVendorTabs.map((vendor) => {
                 const isActive = activeVendor?.id === vendor.id
@@ -869,31 +870,31 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                     data-vendor-id={vendor.id}
                     onClick={() => setBrowsingVendorId(vendor.id)}
                     className={cn(
-                      'flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors sm:w-full',
+                      'flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition-colors sm:w-full',
                       isActive
-                        ? 'bg-background text-foreground font-medium shadow-2xs ring-1 ring-border/80'
-                        : 'text-foreground/75 hover:bg-accent/55 hover:text-foreground'
+                        ? 'bg-background text-foreground font-semibold shadow-2xs ring-1 ring-border/80'
+                        : 'text-foreground/85 hover:bg-accent/55 hover:text-foreground'
                     )}
                   >
-                    <span className='flex min-w-0 items-center gap-2'>
+                    <span className='flex min-w-0 items-center gap-2.5'>
                       {isOther ? (
                         <Layers
-                          className='text-muted-foreground size-3.5 shrink-0'
+                          className='text-muted-foreground size-4 shrink-0'
                           aria-hidden='true'
                         />
                       ) : (
-                        renderModelOrVendorIcon(vendor.iconKey, 16)
+                        renderModelOrVendorIcon(vendor.iconKey, 18)
                       )}
-                      <span className='max-w-24 truncate'>{vendor.name}</span>
+                      <span className='truncate'>{vendor.name}</span>
                     </span>
-                    <span className='flex shrink-0 items-center gap-1'>
+                    <span className='flex shrink-0 items-center gap-1.5'>
                       {hasSelected ? (
                         <span
                           aria-hidden='true'
-                          className='bg-primary size-1.5 rounded-full'
+                          className='bg-primary size-2 rounded-full'
                         />
                       ) : null}
-                      <span className='text-muted-foreground font-mono text-[10px] tabular-nums'>
+                      <span className='text-muted-foreground font-mono text-xs tabular-nums'>
                         {vendor.groups.length}
                       </span>
                     </span>
@@ -907,17 +908,17 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
         <div
           role='tabpanel'
           data-slot='vendor-channels-panel'
-          className='flex max-h-80 min-h-0 min-w-0 flex-1 flex-col lg:max-h-none'
+          className='flex max-h-96 min-h-0 min-w-0 flex-1 flex-col lg:max-h-none'
         >
           {!showVendorSidebar && autoOption ? (
-            <div className='border-border/60 border-b p-2.5'>
+            <div className='border-border/60 border-b p-3'>
               <button
                 type='button'
                 disabled={props.disabled}
                 onClick={() => handleSelectGroup(autoOption.value)}
                 data-slot='auto-routing-option'
                 className={cn(
-                  'flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors',
+                  'flex w-full items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-sm transition-colors',
                   isAutoSelected
                     ? 'border-primary/65 bg-primary/10 font-medium'
                     : 'border-border/65 hover:border-primary/45 hover:bg-accent/50'
@@ -925,10 +926,10 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
               >
                 <span className='flex items-center gap-2'>
                   <Sparkles
-                    className='text-primary size-3.5 shrink-0'
+                    className='text-primary size-4 shrink-0'
                     aria-hidden='true'
                   />
-                  <span className='font-medium'>{autoOption.label}</span>
+                  <span className='font-semibold'>{autoOption.label}</span>
                   {autoOption.desc ? (
                     <span className='text-muted-foreground truncate'>
                       {autoOption.desc}
@@ -953,18 +954,18 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
   return (
     <div
       data-slot='vendor-group-panel'
-      className='border-border/75 bg-card/55 flex flex-col overflow-hidden rounded-xl border lg:h-[510px]'
+      className='border-border/75 bg-card/55 flex flex-col overflow-hidden rounded-xl border lg:h-[clamp(560px,68dvh,720px)]'
     >
       {/* Header: active selection pill + search */}
-      <div className='border-border/65 bg-muted/20 flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5'>
+      <div className='border-border/65 bg-muted/20 flex flex-wrap items-center justify-between gap-2.5 border-b px-4 py-3'>
         <div className='flex min-w-0 items-center gap-2'>
-          <span className='text-muted-foreground text-xs font-medium'>
+          <span className='text-muted-foreground text-sm font-medium'>
             {t('Selected group')}:
           </span>
           <span
             data-slot='selected-group-summary'
             className={cn(
-              'border-border/75 bg-background/90 relative inline-flex max-w-full items-center gap-1.5 rounded-full border py-0.5 pr-1.5 pl-2 text-xs shadow-2xs',
+              'border-border/75 bg-background/90 relative inline-flex max-w-full items-center gap-2 rounded-full border py-1 pr-2 pl-2.5 text-sm shadow-2xs',
               isAutoSelected && AUTO_GROUP_FRAME_CLASS_NAME
             )}
           >
@@ -974,7 +975,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
             {activeHeaderIcon}
             <span
               data-slot='selected-group-label'
-              className='max-w-36 truncate font-semibold'
+              className='max-w-52 truncate font-semibold'
             >
               {activeHeaderLabel}
             </span>
@@ -987,7 +988,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
             ) : (
               <Badge
                 variant='secondary'
-                className='h-4 rounded px-1.5 text-[10px] font-normal'
+                className='h-5 rounded px-2 text-xs font-normal'
               >
                 {t('Inherited')}
               </Badge>
@@ -996,16 +997,16 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
         </div>
 
         {!modelsDrawerOpen ? (
-          <div className='border-border/70 bg-background/85 flex w-full items-center gap-1.5 rounded-lg border px-2.5 sm:w-48'>
+          <div className='border-border/70 bg-background/85 flex w-full items-center gap-2 rounded-lg border px-2.5 sm:w-60'>
             <Search
               aria-hidden='true'
-              className='text-muted-foreground size-3.5 shrink-0'
+              className='text-muted-foreground size-4 shrink-0'
             />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t('Search groups or models...')}
-              className='h-7 border-0 bg-transparent px-0 text-xs shadow-none focus-visible:ring-0'
+              className='h-8 border-0 bg-transparent px-0 text-sm shadow-none focus-visible:ring-0'
             />
             {search ? (
               <button
@@ -1014,7 +1015,7 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
                 aria-label={t('Clear')}
                 className='text-muted-foreground hover:text-foreground rounded p-0.5 transition-colors'
               >
-                <X className='size-3.5' aria-hidden='true' />
+                <X className='size-4' aria-hidden='true' />
               </button>
             ) : null}
           </div>
@@ -1027,13 +1028,13 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
       {/* Footer bar: full available models overview & toggle for the selected group */}
       <div
         data-slot='group-models-footer'
-        className='border-border/65 bg-muted/25 flex items-center justify-between gap-2 border-t px-3.5 py-2'
+        className='border-border/65 bg-muted/25 flex items-center justify-between gap-2 border-t px-4 py-2.5'
       >
         <div className='flex min-w-0 items-center gap-2'>
-          <span className='text-xs font-medium'>{t('Available Models')}</span>
+          <span className='text-sm font-medium'>{t('Available Models')}</span>
           <Badge
             variant='secondary'
-            className='h-5 rounded px-1.5 font-mono text-[10px]'
+            className='h-6 rounded px-2 font-mono text-xs'
           >
             {t('{{count}} models', {
               count: selectedGroupModelsSummary?.totalModels ?? 0,
@@ -1041,18 +1042,18 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
           </Badge>
           {selectedGroupModelsSummary &&
           selectedGroupModelsSummary.vendors.length > 0 ? (
-            <span className='hidden items-center gap-1 sm:inline-flex'>
+            <span className='hidden items-center gap-1.5 sm:inline-flex'>
               {selectedGroupModelsSummary.vendors.slice(0, 6).map((vendor) => (
                 <span
                   key={vendor.id}
                   title={`${vendor.name} (${vendor.count})`}
-                  className='border-border/60 bg-background/80 flex size-5 items-center justify-center rounded-md border'
+                  className='border-border/60 bg-background/80 flex size-6 items-center justify-center rounded-md border'
                 >
-                  {renderModelOrVendorIcon(vendor.iconKey, 12)}
+                  {renderModelOrVendorIcon(vendor.iconKey, 14)}
                 </span>
               ))}
               {selectedGroupModelsSummary.vendors.length > 6 ? (
-                <span className='text-muted-foreground font-mono text-[10px]'>
+                <span className='text-muted-foreground font-mono text-xs'>
                   +{selectedGroupModelsSummary.vendors.length - 6}
                 </span>
               ) : null}
@@ -1065,13 +1066,13 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
           data-slot='toggle-group-models-drawer'
           aria-expanded={modelsDrawerOpen}
           onClick={() => setModelsDrawerOpen((prev) => !prev)}
-          className='text-primary hover:bg-primary/10 inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors'
+          className='text-primary hover:bg-primary/10 inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-sm font-medium transition-colors'
         >
           <span>{modelsDrawerOpen ? t('Collapse') : t('Expand')}</span>
           {modelsDrawerOpen ? (
-            <ChevronDown className='size-3.5' aria-hidden='true' />
+            <ChevronDown className='size-4' aria-hidden='true' />
           ) : (
-            <ChevronUp className='size-3.5' aria-hidden='true' />
+            <ChevronUp className='size-4' aria-hidden='true' />
           )}
         </button>
       </div>

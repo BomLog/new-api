@@ -19,6 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 export {
   cleanFilters,
   buildQueryParams,
+  detectQuickRangeDays,
+  getPresetDateRange,
+  granularityForRangeDays,
   getSavedGranularity,
   saveGranularity,
   getDefaultDays,
