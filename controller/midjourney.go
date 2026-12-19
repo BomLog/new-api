@@ -292,12 +292,11 @@ func GetAllMidjourney(c *gin.Context) {
 	items := model.GetAllTasks(pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	total := model.CountAllTasks(queryParams)
 
-	if setting.MjForwardUrlEnabled {
-		for i, midjourney := range items {
-			if strings.TrimSpace(midjourney.ImageUrl) != "" {
-				midjourney.ImageUrl = service.BuildMidjourneyImageProxyURL(midjourney.MjId, "")
-				items[i] = midjourney
-			}
+	for _, midjourney := range items {
+		midjourney.FailReason = common.PublicErrorText(midjourney.FailReason)
+		midjourney.Description = common.PublicErrorText(midjourney.Description)
+		if setting.MjForwardUrlEnabled && strings.TrimSpace(midjourney.ImageUrl) != "" {
+			midjourney.ImageUrl = service.BuildMidjourneyImageProxyURL(midjourney.MjId, "")
 		}
 	}
 	pageInfo.SetTotal(int(total))
@@ -319,12 +318,11 @@ func GetUserMidjourney(c *gin.Context) {
 	items := model.GetAllUserTask(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	total := model.CountAllUserTask(userId, queryParams)
 
-	if setting.MjForwardUrlEnabled {
-		for i, midjourney := range items {
-			if strings.TrimSpace(midjourney.ImageUrl) != "" {
-				midjourney.ImageUrl = service.BuildMidjourneyImageProxyURL(midjourney.MjId, "")
-				items[i] = midjourney
-			}
+	for _, midjourney := range items {
+		midjourney.FailReason = common.PublicErrorText(midjourney.FailReason)
+		midjourney.Description = common.PublicErrorText(midjourney.Description)
+		if setting.MjForwardUrlEnabled && strings.TrimSpace(midjourney.ImageUrl) != "" {
+			midjourney.ImageUrl = service.BuildMidjourneyImageProxyURL(midjourney.MjId, "")
 		}
 	}
 	pageInfo.SetTotal(int(total))
