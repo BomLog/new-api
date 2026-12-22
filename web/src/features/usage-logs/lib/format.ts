@@ -174,22 +174,69 @@ export function parseLogOther(other: string): LogOtherData | null {
   }
 }
 
+const REASONING_EFFORT_LABEL_KEYS: Record<string, string> = {
+  none: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+}
+
+export function formatReasoningEffort(
+  effort: string | undefined,
+  t: (key: string) => string
+): string {
+  const trimmed = effort?.trim() ?? ''
+  if (!trimmed) return ''
+  const labelKey = REASONING_EFFORT_LABEL_KEYS[trimmed.toLowerCase()]
+  return labelKey ? t(labelKey) : trimmed
+}
+
 export function getReasoningEffortVariant(
   effort: string | undefined
 ): StatusBadgeProps['variant'] {
   switch (effort?.trim().toLowerCase()) {
     case 'max':
+      return 'danger'
     case 'xhigh':
+      return 'purple'
     case 'high':
       return 'orange'
     case 'medium':
-      return 'yellow'
+      return 'blue'
     case 'low':
+      return 'cyan'
     case 'minimal':
       return 'green'
     case 'none':
-    default:
       return 'grey'
+    default:
+      return effort?.trim() ? 'info' : 'grey'
+  }
+}
+
+export function getReasoningEffortBadgeClass(
+  effort: string | undefined
+): string {
+  switch (effort?.trim().toLowerCase()) {
+    case 'max':
+      return 'border-destructive/30 bg-destructive/10'
+    case 'xhigh':
+      return 'border-chart-4/30 bg-chart-4/10'
+    case 'high':
+      return 'border-warning/30 bg-warning/10'
+    case 'medium':
+      return 'border-chart-1/30 bg-chart-1/10'
+    case 'low':
+      return 'border-chart-2/30 bg-chart-2/10'
+    case 'minimal':
+      return 'border-success/30 bg-success/10'
+    case 'none':
+      return 'border-border/70 bg-muted/50'
+    default:
+      return 'border-info/30 bg-info/10'
   }
 }
 
@@ -222,6 +269,39 @@ export function getThroughputColor(
   tokensPerSecond: number
 ): 'success' | 'warning' | 'danger' {
   if (tokensPerSecond >= 30) return 'success'
+  if (tokensPerSecond >= 15) return 'warning'
+  return 'danger'
+}
+
+export type TimingTier = 'excellent' | 'good' | 'warning' | 'danger' | 'neutral'
+
+/**
+ * Get 4-tier color level for first-response latency (seconds).
+ */
+export function getFirstResponseTimeTier(seconds: number): TimingTier {
+  if (seconds < 1.5) return 'excellent'
+  if (seconds < 5) return 'good'
+  if (seconds < 10) return 'warning'
+  return 'danger'
+}
+
+/**
+ * Get 4-tier color level for total response time (uses throughput once enough
+ * output tokens exist, otherwise raw elapsed seconds).
+ */
+export function getResponseTimeTier(
+  seconds: number,
+  completionTokens: number
+): TimingTier {
+  if (completionTokens < 100 || seconds <= 0) {
+    if (seconds < 3) return 'excellent'
+    if (seconds < 10) return 'good'
+    if (seconds < 30) return 'warning'
+    return 'danger'
+  }
+  const tokensPerSecond = completionTokens / seconds
+  if (tokensPerSecond >= 80) return 'excellent'
+  if (tokensPerSecond >= 30) return 'good'
   if (tokensPerSecond >= 15) return 'warning'
   return 'danger'
 }
@@ -457,6 +537,79 @@ export function getCacheHitRateBadgeClass(tone: CacheHitRateTone): string {
       return 'border-rose-500/30 bg-rose-500/12 text-rose-700 dark:text-rose-300'
     default:
       return 'border-border/70 bg-muted/60 text-muted-foreground'
+  }
+}
+
+export function getCacheHitRateBarClass(tone: CacheHitRateTone): string {
+  switch (tone) {
+    case 'excellent':
+      return 'bg-emerald-500'
+    case 'good':
+      return 'bg-sky-500'
+    case 'fair':
+      return 'bg-amber-500'
+    case 'low':
+      return 'bg-rose-500'
+    default:
+      return 'bg-muted-foreground/30'
+  }
+}
+
+export function getCacheHitRateFillClass(tone: CacheHitRateTone): string {
+  switch (tone) {
+    case 'excellent':
+      return 'bg-emerald-500/18 dark:bg-emerald-400/22'
+    case 'good':
+      return 'bg-sky-500/18 dark:bg-sky-400/22'
+    case 'fair':
+      return 'bg-amber-500/20 dark:bg-amber-400/24'
+    case 'low':
+      return 'bg-rose-500/18 dark:bg-rose-400/22'
+    default:
+      return 'bg-transparent'
+  }
+}
+
+export function getTimingSegmentClass(
+  tier: TimingTier,
+  role: 'primary' | 'secondary'
+): string {
+  switch (tier) {
+    case 'excellent':
+      return role === 'primary'
+        ? 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-400/18 dark:text-emerald-300'
+        : 'bg-emerald-500/8 text-emerald-700/85 dark:bg-emerald-400/10 dark:text-emerald-300/85'
+    case 'good':
+      return role === 'primary'
+        ? 'bg-sky-500/15 text-sky-700 dark:bg-sky-400/18 dark:text-sky-300'
+        : 'bg-sky-500/8 text-sky-700/85 dark:bg-sky-400/10 dark:text-sky-300/85'
+    case 'warning':
+      return role === 'primary'
+        ? 'bg-amber-500/16 text-amber-700 dark:bg-amber-400/18 dark:text-amber-300'
+        : 'bg-amber-500/8 text-amber-700/85 dark:bg-amber-400/10 dark:text-amber-300/85'
+    case 'danger':
+      return role === 'primary'
+        ? 'bg-rose-500/16 text-rose-700 dark:bg-rose-400/18 dark:text-rose-300'
+        : 'bg-rose-500/8 text-rose-700/85 dark:bg-rose-400/10 dark:text-rose-300/85'
+    default:
+      return role === 'primary'
+        ? 'bg-muted/75 text-foreground'
+        : 'bg-muted/40 text-muted-foreground'
+  }
+}
+
+export function getTimingTextClass(tier: TimingTier): string {
+  switch (tier) {
+    case 'excellent':
+      return 'text-emerald-600 dark:text-emerald-400'
+    case 'good':
+      return 'text-sky-600 dark:text-sky-400'
+    case 'warning':
+      return 'text-amber-600 dark:text-amber-400'
+    case 'danger':
+      return 'text-rose-600 dark:text-rose-400'
+    default:
+      return 'text-muted-foreground'
   }
 }
 

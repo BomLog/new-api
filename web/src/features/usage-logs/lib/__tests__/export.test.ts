@@ -62,6 +62,9 @@ async function chineseTranslator() {
           Channel: '渠道',
           Consume: '消费',
           'Top-up': '充值',
+          'Thinking Level': '思考等级',
+          High: '高',
+          'Extra high': '极高',
           Yes: '是',
           'Recharged {{amount}}': '充值 {{amount}}',
         },
@@ -78,6 +81,7 @@ describe('usage log CSV export', () => {
     const header = getLogCsvHeader(false, t)
 
     expect(header[0]).toBe('时间')
+    expect(header).toContain('思考等级')
     expect(header).not.toContain('用户')
     expect(header).not.toContain('渠道')
   })
@@ -102,6 +106,7 @@ describe('usage log CSV export', () => {
       'prod',
       'default',
       'gpt-4o-mini',
+      '',
       '是',
       '2008',
       '16',
@@ -113,6 +118,32 @@ describe('usage log CSV export', () => {
       'req-1',
       '',
     ])
+  })
+
+  test('exports localized thinking level for consume logs and preserves unknown levels', async () => {
+    const t = await chineseTranslator()
+    const header = getLogCsvHeader(false, t)
+    const thinkingIndex = header.indexOf('思考等级')
+
+    const highRow = getLogCsvRow(
+      {
+        ...consumeLog,
+        other: JSON.stringify({ reasoning_effort: 'xhigh' }),
+      },
+      false,
+      t
+    )
+    const customRow = getLogCsvRow(
+      {
+        ...consumeLog,
+        other: JSON.stringify({ reasoning_effort: 'ULTRA' }),
+      },
+      false,
+      t
+    )
+
+    expect(highRow[thinkingIndex]).toBe('极高')
+    expect(customRow[thinkingIndex]).toBe('ULTRA')
   })
 
   test('cache write cell counts OpenAI 12-hour writes once as part of the total', async () => {
@@ -153,7 +184,7 @@ describe('usage log CSV export', () => {
     const row = getLogCsvRow(topup, false, t)
 
     expect(row.slice(1, 2)).toEqual(['充值'])
-    expect(row.slice(5, 12)).toEqual(['', '', '', '', '', '', ''])
+    expect(row.slice(5, 13)).toEqual(['', '', '', '', '', '', '', ''])
     expect(row.at(-1)).toBe('充值 $5')
   })
 

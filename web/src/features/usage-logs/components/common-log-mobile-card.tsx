@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { flexRender, type Cell } from '@tanstack/react-table'
-import { ChevronRight, KeyRound } from 'lucide-react'
+import { Brain, ChevronRight, KeyRound } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -30,12 +30,15 @@ import { Button } from '@/components/ui/button'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import { cn } from '@/lib/utils'
 
 import type { UsageLog } from '../data/schema'
 import {
   formatModelName,
+  formatReasoningEffort,
   getCacheHitRateMetrics,
-  getCacheHitRateTextClass,
+  getReasoningEffortBadgeClass,
+  getReasoningEffortVariant,
   logTokenName,
   parseLogOther,
 } from '../lib/format'
@@ -44,6 +47,7 @@ import {
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
+import { CacheHitRateCell } from './cache-hit-rate-cell'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
@@ -136,6 +140,9 @@ export function CommonLogMobileCard<TData>(props: {
   const cacheMetrics = getCacheHitRateMetrics(log.prompt_tokens || 0, other)
   const cacheRead = cacheMetrics.cacheReadTokens
   const cacheWrite = cacheMetrics.cacheWriteTokens
+  const rawEffort = other?.reasoning_effort?.trim() ?? ''
+  const showThinkingLevel =
+    displayable && props.cells.has('reasoning_effort') && Boolean(rawEffort)
   const showTokens =
     displayable &&
     props.cells.has('prompt_tokens') &&
@@ -164,6 +171,23 @@ export function CommonLogMobileCard<TData>(props: {
           </div>
         )}
       </div>
+      {showThinkingLevel && (
+        <div className='flex flex-wrap items-center gap-1.5 text-xs'>
+          <span className='text-muted-foreground'>{t('Thinking Level')}</span>
+          <StatusBadge
+            data-slot='reasoning-effort-badge'
+            label={formatReasoningEffort(rawEffort, t)}
+            icon={Brain}
+            variant={getReasoningEffortVariant(rawEffort)}
+            size='sm'
+            copyable={false}
+            className={cn(
+              'h-5 rounded-md border px-1.5 text-xs',
+              getReasoningEffortBadgeClass(rawEffort)
+            )}
+          />
+        </div>
+      )}
       <div
         className='grid min-w-0 grid-cols-2 items-stretch gap-x-3'
         data-slot='log-time-and-timing'
@@ -315,17 +339,11 @@ export function CommonLogMobileCard<TData>(props: {
               {t('Cache')} ↑ {cacheWrite.toLocaleString()}
             </span>
           )}
-          <span
-            data-slot='cache-hit-rate-cell'
-            className='inline-flex items-center gap-1'
-          >
-            <span>{t('Cache Hit Rate')}</span>
-            <span
-              className={`font-mono tabular-nums ${getCacheHitRateTextClass(cacheMetrics.formattedPercent ? cacheMetrics.tone : 'zero')}`}
-            >
-              {cacheMetrics.formattedPercent ?? '0%'}
-            </span>
-          </span>
+          <CacheHitRateCell
+            compact
+            promptTokens={log.prompt_tokens || 0}
+            other={other}
+          />
         </div>
       )}
       {contentCell && (

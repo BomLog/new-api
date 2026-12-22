@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { extractAnnouncementPreview } from '@/lib/announcement'
+
 /**
  * Get plain text preview (strip HTML tags and Markdown formatting)
  */
@@ -24,11 +26,9 @@ export function getPreviewText(
   maxLength: number = 60
 ): string {
   if (!content) return ''
-  const plainText = content
-    .replace(/<[^>]*>/g, '') // Remove HTML tags
-    .replace(/[#*_]/g, '') // Remove Markdown formatting symbols
-    .trim()
-  return plainText.length > maxLength
-    ? plainText.substring(0, maxLength) + '...'
-    : plainText
+  const { headline, summary } = extractAnnouncementPreview(content, maxLength)
+  const combined = summary ? `${headline} ${summary}` : headline
+  return combined.length > maxLength
+    ? `${combined.slice(0, maxLength).trimEnd()}...`
+    : combined
 }

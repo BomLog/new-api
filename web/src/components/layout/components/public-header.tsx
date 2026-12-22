@@ -29,6 +29,7 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
@@ -93,6 +94,7 @@ export function PublicHeader(props: PublicHeaderProps) {
   } = useSystemConfig()
   const dynamicLinks = useTopNavLinks()
   const notifications = useNotifications()
+  const isDesktop = useMediaQuery('(min-width: 1024px)')
   const routerState = useRouterState()
   const pathname = routerState.location.pathname
 
@@ -304,11 +306,17 @@ export function PublicHeader(props: PublicHeaderProps) {
               )}
               {showNotifications && (
                 <NotificationPopover
-                  open={notifications.popoverOpen}
+                  open={isDesktop && notifications.popoverOpen}
                   onOpenChange={notifications.setPopoverOpen}
                   unreadCount={notifications.unreadCount}
+                  unreadNoticeCount={notifications.unreadNoticeCount}
+                  unreadAnnouncementsCount={
+                    notifications.unreadAnnouncementsCount
+                  }
                   activeTab={notifications.activeTab}
                   onTabChange={notifications.setActiveTab}
+                  onMarkAllRead={notifications.markAllRead}
+                  isAnnouncementUnread={notifications.isAnnouncementUnread}
                   notice={notifications.notice}
                   announcements={notifications.announcements}
                   loading={notifications.loading}
@@ -325,6 +333,24 @@ export function PublicHeader(props: PublicHeaderProps) {
 
             {/* Mobile: compact actions + hamburger */}
             <div className='flex shrink-0 items-center gap-2 lg:hidden'>
+              {showNotifications && (
+                <NotificationPopover
+                  open={!isDesktop && notifications.popoverOpen}
+                  onOpenChange={notifications.setPopoverOpen}
+                  unreadCount={notifications.unreadCount}
+                  unreadNoticeCount={notifications.unreadNoticeCount}
+                  unreadAnnouncementsCount={
+                    notifications.unreadAnnouncementsCount
+                  }
+                  activeTab={notifications.activeTab}
+                  onTabChange={notifications.setActiveTab}
+                  onMarkAllRead={notifications.markAllRead}
+                  isAnnouncementUnread={notifications.isAnnouncementUnread}
+                  notice={notifications.notice}
+                  announcements={notifications.announcements}
+                  loading={notifications.loading}
+                />
+              )}
               {showThemeSwitch && (
                 <>
                   <ThemeSwitch />

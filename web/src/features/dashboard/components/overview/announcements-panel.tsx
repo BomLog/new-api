@@ -16,45 +16,70 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Megaphone } from 'lucide-react'
-import { memo, useState } from 'react'
+import { CheckCheck, ChevronRight, Megaphone } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useAnnouncements } from '@/features/dashboard/hooks/use-status-data'
-import { getPreviewText } from '@/features/dashboard/lib'
 import type { AnnouncementItem } from '@/features/dashboard/types'
-import { getAnnouncementColorClass } from '@/lib/colors'
+import {
+  extractAnnouncementPreview,
+  formatAnnouncementRelativeTime,
+  getAnnouncementKey,
+  getAnnouncementTypeMeta,
+} from '@/lib/announcement'
 import { formatDateTimeObject } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { useNotificationStore } from '@/stores/notification-store'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 import { AnnouncementDetailModal } from './announcement-detail-dialog'
 
-const AnnouncementStatusDot = memo(function AnnouncementStatusDot(props: {
-  type?: string
-}) {
-  return (
-    <span
-      className={cn(
-        'mt-1.5 inline-block size-2 shrink-0 rounded-full',
-        getAnnouncementColorClass(props.type)
-      )}
-    />
-  )
-})
-
 export function AnnouncementsPanel() {
   const { t } = useTranslation()
   const { items: list, loading } = useAnnouncements()
-  const [selectedAnnouncement, setSelectedAnnouncement] =
-    useState<AnnouncementItem | null>(null)
-  const [isDialogOpen, setIsDialogOpen] = useState(false)
+  const readAnnouncementKeys = useNotificationStore(
+    (s) => s.readAnnouncementKeys
+  )
+  const markAnnouncementsRead = useNotificationStore(
+    (s) => s.markAnnouncementsRead
+  )
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
 
-  const handleAnnouncementClick = (item: AnnouncementItem) => {
-    setSelectedAnnouncement(item)
-    setIsDialogOpen(true)
+  const readKeySet = useMemo(
+    () => new Set(readAnnouncementKeys),
+    [readAnnouncementKeys]
+  )
+
+  const unreadKeys = useMemo(() => {
+    return list
+      .map((item) => getAnnouncementKey(item))
+      .filter((key) => Boolean(key) && !readKeySet.has(key))
+  }, [list, readKeySet])
+
+  const selectedAnnouncement =
+    selectedIndex !== null ? (list[selectedIndex] ?? null) : null
+  const isDialogOpen = selectedAnnouncement !== null
+
+  const openAnnouncementAt = (index: number) => {
+    const item = list[index]
+    if (!item) return
+    const key = getAnnouncementKey(item)
+    if (key) {
+      markAnnouncementsRead([key])
+    }
+    setSelectedIndex(index)
+  }
+
+  const handleMarkAllRead = () => {
+    if (unreadKeys.length > 0) {
+      markAnnouncementsRead(unreadKeys)
+    }
   }
 
   return (
@@ -64,10 +89,32 @@ export function AnnouncementsPanel() {
           <IconBadge tone='warning' size='sm'>
             <Megaphone />
           </IconBadge>
-          {t('Announcements')}
+          <span>{t('Announcements')}</span>
+          {unreadKeys.length > 0 && (
+            <Badge
+              variant='destructive'
+              className='h-5 min-w-5 px-1.5 text-[11px] font-semibold tabular-nums'
+            >
+              {unreadKeys.length > 99 ? '99+' : unreadKeys.length}
+            </Badge>
+          )}
         </span>
       }
       description={t('Latest platform updates and notices')}
+      headerActions={
+        unreadKeys.length > 0 ? (
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            className='text-muted-foreground hover:text-foreground h-7 gap-1 px-2 text-xs'
+            onClick={handleMarkAllRead}
+          >
+            <CheckCheck className='size-3.5' aria-hidden='true' />
+            {t('Mark all as read')}
+          </Button>
+        ) : undefined
+      }
       loading={loading}
       empty={!list.length}
       emptyMessage={t('No announcements at this time')}
@@ -77,34 +124,92 @@ export function AnnouncementsPanel() {
       <ScrollArea className='h-72'>
         <div>
           {list.map((item: AnnouncementItem, idx: number) => {
-            const key = item.id ?? `announcement-${idx}`
+            const key = getAnnouncementKey(item) || `announcement-${idx}`
+            const isUnread = Boolean(key) && !readKeySet.has(key)
+            const typeMeta = getAnnouncementTypeMeta(item.type)
+            const { headline, summary } = extractAnnouncementPreview(
+              item.content,
+              120
+            )
+            const secondaryText =
+              summary ||
+              (item.extra
+                ? extractAnnouncementPreview(item.extra, 100).headline
+                : '')
+            const publishDate = item.publishDate
+              ? new Date(item.publishDate)
+              : null
+            const relativeTime = publishDate
+              ? formatAnnouncementRelativeTime(publishDate, t)
+              : ''
+            const absoluteTime = publishDate
+              ? formatDateTimeObject(publishDate)
+              : ''
+
             return (
               <button
                 key={key}
                 type='button'
-                onClick={() => handleAnnouncementClick(item)}
+                onClick={() => openAnnouncementAt(idx)}
                 className={cn(
-                  'group hover:bg-muted/40 w-full px-3 py-3 text-left transition-colors sm:px-5 sm:py-3.5',
+                  'group hover:bg-muted/40 focus-visible:ring-ring w-full px-3.5 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset sm:px-5 sm:py-3.5',
+                  isUnread && 'bg-primary/[0.035]',
                   idx < list.length - 1 && 'border-border/60 border-b'
                 )}
               >
                 <div className='flex items-start gap-2.5'>
-                  <AnnouncementStatusDot type={item.type} />
-                  <div className='flex min-w-0 flex-1 flex-col gap-1'>
-                    <p className='line-clamp-1 text-sm font-medium'>
-                      {getPreviewText(item.content)}
-                    </p>
-                    <div className='flex items-center justify-between'>
-                      {item.publishDate && (
-                        <time className='text-muted-foreground/60 text-xs'>
-                          {formatDateTimeObject(new Date(item.publishDate))}
+                  <div className='flex min-w-0 flex-1 flex-col gap-1.5'>
+                    <div className='flex flex-wrap items-center justify-between gap-2'>
+                      <div className='flex items-center gap-1.5'>
+                        <StatusBadge
+                          label={t(typeMeta.labelKey)}
+                          variant={typeMeta.badgeVariant}
+                          size='sm'
+                          showDot
+                          copyable={false}
+                          className={cn(
+                            'h-5 rounded-md border px-1.5 text-xs',
+                            typeMeta.badgeClassName
+                          )}
+                        />
+                        {isUnread && (
+                          <span
+                            className='bg-primary inline-block size-2 rounded-full'
+                            aria-label={t('Unread')}
+                          />
+                        )}
+                      </div>
+                      {absoluteTime && (
+                        <time
+                          className='text-muted-foreground/75 text-xs tabular-nums'
+                          title={absoluteTime}
+                        >
+                          {relativeTime || absoluteTime}
                         </time>
                       )}
-                      <span className='text-muted-foreground/40 text-xs opacity-0 transition-opacity group-hover:opacity-100'>
-                        {t('Click for details')}
-                      </span>
                     </div>
+
+                    <p
+                      className={cn(
+                        'line-clamp-1 text-sm',
+                        isUnread
+                          ? 'text-foreground font-semibold'
+                          : 'text-foreground/90 font-medium'
+                      )}
+                    >
+                      {headline}
+                    </p>
+
+                    {secondaryText && (
+                      <p className='text-muted-foreground line-clamp-1 text-xs'>
+                        {secondaryText}
+                      </p>
+                    )}
                   </div>
+                  <ChevronRight
+                    className='text-muted-foreground/40 group-hover:text-foreground mt-1 size-4 shrink-0 transition-transform group-hover:translate-x-0.5'
+                    aria-hidden='true'
+                  />
                 </div>
               </button>
             )
@@ -114,8 +219,24 @@ export function AnnouncementsPanel() {
 
       <AnnouncementDetailModal
         open={isDialogOpen}
-        onOpenChange={setIsDialogOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setSelectedIndex(null)
+          }
+        }}
         announcement={selectedAnnouncement}
+        currentIndex={selectedIndex ?? undefined}
+        totalCount={list.length}
+        onPrevious={
+          selectedIndex !== null && selectedIndex > 0
+            ? () => openAnnouncementAt(selectedIndex - 1)
+            : undefined
+        }
+        onNext={
+          selectedIndex !== null && selectedIndex < list.length - 1
+            ? () => openAnnouncementAt(selectedIndex + 1)
+            : undefined
+        }
       />
     </PanelWrapper>
   )

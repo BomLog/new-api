@@ -63,6 +63,7 @@ function Fixture(props: {
 }) {
   const columns = useCommonLogsColumns(props.admin ?? true, false)
   const context = useUsageLogsContext()
+  // oxlint-disable-next-line react/incompatible-library
   const table = useReactTable({
     data: props.logs ?? [log],
     columns,
@@ -353,4 +354,27 @@ it('labels a no-output upstream failure apart from other errors', () => {
   })
   expect(screen.getAllByText('Error')).toHaveLength(1)
   expect(screen.getAllByText('No-output failure')).toHaveLength(1)
+})
+
+it('shows thinking level on mobile cards for both user and admin views and respects column visibility', () => {
+  const reasoningLog = {
+    ...log,
+    other: JSON.stringify({
+      reasoning_effort: 'xhigh',
+      model_ratio: 1,
+    }),
+  }
+
+  const { unmount } = renderLogs({ admin: false, logs: [reasoningLog] })
+  expect(screen.getByText('Thinking Level')).toBeVisible()
+  expect(screen.getByText('Extra high')).toBeVisible()
+  unmount()
+
+  renderLogs({
+    admin: true,
+    logs: [reasoningLog],
+    visibility: { reasoning_effort: false },
+  })
+  expect(screen.queryByText('Thinking Level')).not.toBeInTheDocument()
+  expect(screen.queryByText('Extra high')).not.toBeInTheDocument()
 })

@@ -17,47 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useState, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 import { useStatus } from '@/hooks/use-status'
+import { type AnnouncementRecord, getAnnouncementKey } from '@/lib/announcement'
 import { getNotice } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useNotificationStore } from '@/stores/notification-store'
-
-function hashString(input: string): string {
-  let hash = 0
-  if (!input) return '0'
-
-  for (let i = 0; i < input.length; i += 1) {
-    const chr = input.charCodeAt(i)
-    hash = (hash << 5) - hash + chr
-    hash |= 0
-  }
-
-  return hash.toString(36)
-}
-
-/**
- * Generate a unique key for an announcement
- * Prefer backend id, fall back to a content hash so edits register
- */
-function getAnnouncementKey(item: Record<string, unknown>): string {
-  if (!item) return ''
-
-  if (item.id !== undefined && item.id !== null) {
-    return `id:${item.id}`
-  }
-
-  const fingerprint = JSON.stringify({
-    publishDate: (item?.publishDate as string) || '',
-    content: ((item?.content as string) || '').trim(),
-    extra: ((item?.extra as string) || '').trim(),
-    type: (item?.type as string) || '',
-    title: ((item?.title as string) || '').trim(),
-    link: ((item?.link as string) || '').trim(),
-  })
-  return `hash:${hashString(fingerprint)}`
-}
 
 /**
  * Hook to manage notifications (Notice + Announcements)
@@ -65,6 +31,7 @@ function getAnnouncementKey(item: Record<string, unknown>): string {
  */
 export function useNotifications() {
   const [popoverOpen, setPopoverOpen] = useState(false)
+  const [todayDateKey] = useState(() => new Date().toDateString())
   const [activeTab, setActiveTab] = useState<'notice' | 'announcements'>(
     'notice'
   )
@@ -83,37 +50,48 @@ export function useNotifications() {
   // Fetch Announcements from status
   const { status, loading: statusLoading } = useStatus()
   const announcementsEnabled = status?.announcements_enabled ?? false
-  const announcements = useMemo<Record<string, unknown>[]>(() => {
+  const announcements = useMemo<AnnouncementRecord[]>(() => {
     if (!announcementsEnabled) return []
-    return ((status?.announcements || []) as Record<string, unknown>[]).slice(
-      0,
-      20
-    )
+    return ((status?.announcements || []) as AnnouncementRecord[]).slice(0, 20)
   }, [announcementsEnabled, status?.announcements])
 
-  // Notification store
-  const {
-    lastReadNotice,
-    markNoticeRead,
-    markAnnouncementsRead,
-    isAnnouncementRead,
-  } = useNotificationStore()
+  // Notification store selectors
+  const lastReadNotice = useNotificationStore((s) => s.lastReadNotice)
+  const readAnnouncementKeys = useNotificationStore(
+    (s) => s.readAnnouncementKeys
+  )
+  const closedUntilDate = useNotificationStore((s) => s.closedUntilDate)
+  const markNoticeRead = useNotificationStore((s) => s.markNoticeRead)
+  const markAnnouncementsRead = useNotificationStore(
+    (s) => s.markAnnouncementsRead
+  )
+  const setClosedUntilDate = useNotificationStore((s) => s.setClosedUntilDate)
+
+  const readAnnouncementKeySet = useMemo(
+    () => new Set(readAnnouncementKeys),
+    [readAnnouncementKeys]
+  )
 
   // Extract notice content
   const noticeContent = noticeResponse?.success
     ? (noticeResponse.data || '').trim()
     : ''
 
+  const isAnnouncementUnread = useCallback(
+    (item: AnnouncementRecord) => {
+      const key = getAnnouncementKey(item)
+      return Boolean(key) && !readAnnouncementKeySet.has(key)
+    },
+    [readAnnouncementKeySet]
+  )
+
   // Calculate unread counts
   const unreadCounts = useMemo(() => {
     const noticeUnread =
       noticeContent && noticeContent !== lastReadNotice ? 1 : 0
 
-    const announcementsUnread = announcements.filter(
-      (item: Record<string, unknown>) => {
-        const key = getAnnouncementKey(item)
-        return !isAnnouncementRead(key)
-      }
+    const announcementsUnread = announcements.filter((item) =>
+      isAnnouncementUnread(item)
     ).length
 
     return {
@@ -121,50 +99,110 @@ export function useNotifications() {
       announcements: announcementsUnread,
       total: noticeUnread + announcementsUnread,
     }
-  }, [noticeContent, lastReadNotice, announcements, isAnnouncementRead])
+  }, [noticeContent, lastReadNotice, announcements, isAnnouncementUnread])
 
-  const markAnnouncementsAsRead = () => {
+  const isNoticeClosedToday =
+    Boolean(closedUntilDate) && closedUntilDate === todayDateKey
+
+  const markAnnouncementsAsRead = useCallback(() => {
     if (announcements.length > 0) {
-      const allKeys = announcements.map((item: Record<string, unknown>) =>
-        getAnnouncementKey(item)
-      )
-      markAnnouncementsRead(allKeys)
+      const allKeys = announcements
+        .map((item) => getAnnouncementKey(item))
+        .filter(Boolean)
+      if (allKeys.length > 0) {
+        markAnnouncementsRead(allKeys)
+      }
     }
-  }
+  }, [announcements, markAnnouncementsRead])
 
-  // Handle popover open
-  const handleOpenPopover = (tab?: 'notice' | 'announcements') => {
-    const nextTab = tab || activeTab
+  const markAnnouncementAsRead = useCallback(
+    (item: AnnouncementRecord) => {
+      const key = getAnnouncementKey(item)
+      if (key) {
+        markAnnouncementsRead([key])
+      }
+    },
+    [markAnnouncementsRead]
+  )
 
-    // Mark currently visible content as read when opening the notification center
+  const markCurrentNoticeAsRead = useCallback(() => {
     if (noticeContent) {
       markNoticeRead(noticeContent)
     }
-    if (nextTab === 'announcements') {
-      markAnnouncementsAsRead()
-    }
+  }, [noticeContent, markNoticeRead])
 
-    setActiveTab(nextTab)
-    setPopoverOpen(true)
-  }
+  const markAllRead = useCallback(() => {
+    markCurrentNoticeAsRead()
+    markAnnouncementsAsRead()
+  }, [markCurrentNoticeAsRead, markAnnouncementsAsRead])
 
-  const handlePopoverOpenChange = (open: boolean) => {
-    if (open) {
-      handleOpenPopover(activeTab)
-      return
-    }
+  const dismissNoticeForToday = useCallback(() => {
+    setClosedUntilDate(new Date().toDateString())
+  }, [setClosedUntilDate])
 
-    setPopoverOpen(false)
-  }
+  // Choose the most relevant tab when opening the notification popover
+  const resolveDefaultTab = useCallback(
+    (preferred?: 'notice' | 'announcements'): 'notice' | 'announcements' => {
+      if (preferred) return preferred
+      if (unreadCounts.notice > 0) return 'notice'
+      if (unreadCounts.announcements > 0) return 'announcements'
+      if (!noticeContent && announcements.length > 0) return 'announcements'
+      return activeTab
+    },
+    [
+      activeTab,
+      announcements.length,
+      noticeContent,
+      unreadCounts.announcements,
+      unreadCounts.notice,
+    ]
+  )
 
-  // Handle tab change - mark announcements as read when switching to that tab
-  const handleTabChange = (tab: 'notice' | 'announcements') => {
-    setActiveTab(tab)
+  const handleOpenPopover = useCallback(
+    (tab?: 'notice' | 'announcements') => {
+      setActiveTab(resolveDefaultTab(tab))
+      setPopoverOpen(true)
+    },
+    [resolveDefaultTab]
+  )
 
-    if (tab === 'announcements') {
-      markAnnouncementsAsRead()
-    }
-  }
+  // Mark the viewed tab as read when closing the popover so unread highlights
+  // remain visible while reading and clear cleanly once dismissed.
+  const handlePopoverOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) {
+        handleOpenPopover()
+        return
+      }
+      if (activeTab === 'notice') {
+        markCurrentNoticeAsRead()
+      } else {
+        markAnnouncementsAsRead()
+      }
+      setPopoverOpen(false)
+    },
+    [
+      activeTab,
+      handleOpenPopover,
+      markAnnouncementsAsRead,
+      markCurrentNoticeAsRead,
+    ]
+  )
+
+  // Mark the tab being left as read when switching tabs
+  const handleTabChange = useCallback(
+    (tab: 'notice' | 'announcements') => {
+      if (tab !== activeTab) {
+        if (activeTab === 'notice') {
+          markCurrentNoticeAsRead()
+        } else {
+          markAnnouncementsAsRead()
+        }
+      }
+      setActiveTab(tab)
+    },
+    [activeTab, markAnnouncementsAsRead, markCurrentNoticeAsRead]
+  )
 
   return {
     // Data
@@ -172,10 +210,12 @@ export function useNotifications() {
     announcements,
     loading: noticeLoading || statusLoading,
 
-    // Unread counts
+    // Unread counts & status
     unreadCount: unreadCounts.total,
     unreadNoticeCount: unreadCounts.notice,
     unreadAnnouncementsCount: unreadCounts.announcements,
+    isNoticeClosedToday,
+    isAnnouncementUnread,
 
     // Popover state
     popoverOpen,
@@ -185,7 +225,12 @@ export function useNotifications() {
 
     // Actions
     openPopover: handleOpenPopover,
-    closePopover: () => setPopoverOpen(false),
+    closePopover: () => handlePopoverOpenChange(false),
+    markNoticeAsRead: markCurrentNoticeAsRead,
+    markAnnouncementAsRead,
+    markAnnouncementsAsRead,
+    markAllRead,
+    dismissNoticeForToday,
     refetchNotice,
   }
 }

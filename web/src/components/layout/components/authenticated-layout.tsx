@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { CommandMenu } from '@/components/command-menu'
 import { AnimatedOutlet } from '@/components/page-transition'
 import { SkipToMain } from '@/components/skip-to-main'
+import { SystemNoticeDialog } from '@/components/system-notice-dialog'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
@@ -61,6 +62,7 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
           </div>
         </SidebarProvider>
         <CommandMenu />
+        <SystemNoticeDialog />
       </SearchProvider>
     </LayoutProvider>
   )

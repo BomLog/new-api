@@ -36,6 +36,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  Brain,
   Copy,
   Check,
   Route,
@@ -50,6 +51,7 @@ import {
   Info,
   LogIn,
   Workflow,
+  Zap,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -78,6 +80,7 @@ import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
   getCacheHitRateBadgeClass,
+  getCacheHitRateBarClass,
   getCacheHitRateMetrics,
   getParamOverrideActionLabel,
   parseAuditLine,
@@ -85,8 +88,11 @@ import {
   getTieredBillingSummary,
   hasAnyCacheTokens,
   isViolationFeeLog,
-  getFirstResponseTimeColor,
-  getResponseTimeColor,
+  getFirstResponseTimeTier,
+  getResponseTimeTier,
+  getTimingSegmentClass,
+  formatReasoningEffort,
+  getReasoningEffortBadgeClass,
   getReasoningEffortVariant,
   logTokenName,
   renderAuditContent,
@@ -116,14 +122,6 @@ const CHANNEL_FIELD_LABELS: Record<string, string> = {
   type: 'Type',
   base_url: 'Base URL',
   key: 'Key',
-}
-
-function timingTextColorClass(
-  variant: 'success' | 'warning' | 'danger'
-): string {
-  if (variant === 'success') return 'text-emerald-600'
-  if (variant === 'warning') return 'text-amber-600'
-  return 'text-rose-600'
 }
 
 function formatRatio(ratio: number | undefined): string {
@@ -496,16 +494,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   }
 
   const cacheMetrics = getCacheHitRateMetrics(promptTokens, other)
-  let cacheBarClass = 'bg-muted-foreground/40'
-  if (cacheMetrics.tone === 'excellent') {
-    cacheBarClass = 'bg-emerald-500'
-  } else if (cacheMetrics.tone === 'good') {
-    cacheBarClass = 'bg-sky-500'
-  } else if (cacheMetrics.tone === 'fair') {
-    cacheBarClass = 'bg-amber-500'
-  } else if (cacheMetrics.tone === 'low') {
-    cacheBarClass = 'bg-rose-500'
-  }
+  const cacheBarClass = getCacheHitRateBarClass(cacheMetrics.tone)
 
   return (
     <DetailSection label={t('Token Breakdown')}>
@@ -536,7 +525,10 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
           </div>
           <div className='bg-muted h-1.5 w-full overflow-hidden rounded-full'>
             <div
-              className={cn('h-full rounded-full transition-all', cacheBarClass)}
+              className={cn(
+                'h-full rounded-full transition-all',
+                cacheBarClass
+              )}
               style={{ width: `${cacheMetrics.hitRatePercent}%` }}
             />
           </div>
@@ -723,9 +715,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const useChannel = other?.admin_info?.use_channel
   const channelChain =
     useChannel && useChannel.length > 0 ? useChannel.join(' → ') : undefined
-  const reasoningEffortVariant = getReasoningEffortVariant(
-    other?.reasoning_effort
-  )
+  const rawReasoningEffort = other?.reasoning_effort?.trim() ?? ''
+  const reasoningEffortLabel = formatReasoningEffort(rawReasoningEffort, t)
+  const reasoningEffortVariant = getReasoningEffortVariant(rawReasoningEffort)
 
   return (
     <Dialog
@@ -827,32 +819,48 @@ export function DetailsDialog(props: DetailsDialogProps) {
             <DetailRow
               label={t('Response Time')}
               value={
-                <span
-                  className={cn(
-                    'font-medium',
-                    timingTextColorClass(
-                      getResponseTimeColor(
-                        props.log.use_time,
-                        props.log.completion_tokens
+                <span className='inline-flex h-6 items-stretch overflow-hidden rounded-md'>
+                  <span
+                    className={cn(
+                      'inline-flex items-center justify-center px-2 font-mono text-xs leading-none font-medium tabular-nums',
+                      getTimingSegmentClass(
+                        getResponseTimeTier(
+                          props.log.use_time,
+                          props.log.completion_tokens
+                        ),
+                        'primary'
                       )
-                    )
-                  )}
-                >
-                  {formatUseTime(props.log.use_time)}
+                    )}
+                  >
+                    {formatUseTime(props.log.use_time)}
+                  </span>
                   {props.log.is_stream &&
                     other?.frt != null &&
                     other.frt > 0 && (
-                      <span
-                        className={cn(
-                          'font-normal',
-                          timingTextColorClass(
-                            getFirstResponseTimeColor(other.frt / 1000)
-                          )
-                        )}
-                      >
-                        {' '}
-                        (FRT: {formatUseTime(other.frt / 1000)})
-                      </span>
+                      <>
+                        <span
+                          aria-hidden='true'
+                          className='bg-background/85 w-px shrink-0'
+                        />
+                        <span
+                          className={cn(
+                            'inline-flex items-center justify-center gap-1 px-2 font-mono text-xs leading-none tabular-nums',
+                            getTimingSegmentClass(
+                              getFirstResponseTimeTier(other.frt / 1000),
+                              'secondary'
+                            )
+                          )}
+                        >
+                          <Zap
+                            className='size-3 shrink-0 opacity-75'
+                            aria-hidden='true'
+                          />
+                          <span className='font-sans opacity-80'>
+                            {t('First token')}
+                          </span>
+                          <span>{formatUseTime(other.frt / 1000)}</span>
+                        </span>
+                      </>
                     )}
                 </span>
               }
@@ -1218,17 +1226,30 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
 
-        {/* Reasoning effort */}
-        {other?.reasoning_effort && (
+        {/* Thinking level */}
+        {rawReasoningEffort && (
           <DetailRow
-            label={t('Reasoning Effort')}
+            label={t('Thinking Level')}
             value={
-              <StatusBadge
-                label={other.reasoning_effort}
-                variant={reasoningEffortVariant}
-                size='sm'
-                copyable={false}
-              />
+              <span className='inline-flex items-center gap-1.5'>
+                <StatusBadge
+                  label={reasoningEffortLabel}
+                  icon={Brain}
+                  variant={reasoningEffortVariant}
+                  size='sm'
+                  copyable={false}
+                  className={cn(
+                    'h-5 rounded-md border px-1.5 text-xs',
+                    getReasoningEffortBadgeClass(rawReasoningEffort)
+                  )}
+                />
+                {reasoningEffortLabel.toLowerCase() !==
+                  rawReasoningEffort.toLowerCase() && (
+                  <span className='text-muted-foreground font-mono text-xs'>
+                    ({rawReasoningEffort})
+                  </span>
+                )}
+              </span>
             }
           />
         )}

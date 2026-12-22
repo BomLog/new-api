@@ -128,6 +128,27 @@ func TestGenRelayInfoCapturesRequestReasoningEffort(t *testing.T) {
 			expected:    "xhigh",
 		},
 		{
+			name:        "OpenRouter nested reasoning disabled maps to none",
+			path:        "/v1/chat/completions",
+			relayFormat: types.RelayFormatOpenAI,
+			request:     &dto.GeneralOpenAIRequest{Model: "anthropic/claude", Reasoning: json.RawMessage(`{"enabled":false}`)},
+			expected:    "none",
+		},
+		{
+			name:        "OpenRouter nested reasoning enabled without budget defaults to high",
+			path:        "/v1/chat/completions",
+			relayFormat: types.RelayFormatOpenAI,
+			request:     &dto.GeneralOpenAIRequest{Model: "anthropic/claude", Reasoning: json.RawMessage(`{"enabled":true}`)},
+			expected:    "high",
+		},
+		{
+			name:        "OpenRouter nested reasoning max_tokens maps to medium",
+			path:        "/v1/chat/completions",
+			relayFormat: types.RelayFormatOpenAI,
+			request:     &dto.GeneralOpenAIRequest{Model: "anthropic/claude", Reasoning: json.RawMessage(`{"max_tokens":4096}`)},
+			expected:    "medium",
+		},
+		{
 			name:        "OpenAI Responses effort",
 			path:        "/v1/responses",
 			relayFormat: types.RelayFormatOpenAIResponses,
@@ -156,6 +177,38 @@ func TestGenRelayInfoCapturesRequestReasoningEffort(t *testing.T) {
 			expected:    "medium",
 		},
 		{
+			name:        "Claude disabled thinking maps to none",
+			path:        "/v1/messages",
+			relayFormat: types.RelayFormatClaude,
+			request:     &dto.ClaudeRequest{Model: "claude-sonnet-4-5", Thinking: &dto.Thinking{Type: "disabled"}},
+			expected:    "none",
+		},
+		{
+			name:        "Claude budget_tokens maps to low",
+			path:        "/v1/messages",
+			relayFormat: types.RelayFormatClaude,
+			request:     &dto.ClaudeRequest{Model: "claude-sonnet-4-5", Thinking: &dto.Thinking{Type: "enabled", BudgetTokens: new(1024)}},
+			expected:    "low",
+		},
+		{
+			name:        "Claude adaptive thinking falls back to model default effort",
+			path:        "/v1/messages",
+			relayFormat: types.RelayFormatClaude,
+			request:     &dto.ClaudeRequest{Model: "claude-opus-4-6", Thinking: &dto.Thinking{Type: "adaptive"}},
+			expected:    "high",
+		},
+		{
+			name:        "Claude output_config effort overrides thinking budget",
+			path:        "/v1/messages",
+			relayFormat: types.RelayFormatClaude,
+			request: &dto.ClaudeRequest{
+				Model:        "claude-opus-4-6",
+				OutputConfig: json.RawMessage(`{"effort":"max"}`),
+				Thinking:     &dto.Thinking{Type: "enabled", BudgetTokens: new(1024)},
+			},
+			expected: "max",
+		},
+		{
 			name:        "Gemini thinking level",
 			path:        "/v1beta/models/gemini-3-pro:generateContent",
 			relayFormat: types.RelayFormatGemini,
@@ -163,6 +216,24 @@ func TestGenRelayInfoCapturesRequestReasoningEffort(t *testing.T) {
 				ThinkingConfig: &dto.GeminiThinkingConfig{ThinkingLevel: "low"},
 			}},
 			expected: "low",
+		},
+		{
+			name:        "Gemini thinking budget zero maps to none",
+			path:        "/v1beta/models/gemini-2.5-flash:generateContent",
+			relayFormat: types.RelayFormatGemini,
+			request: &dto.GeminiChatRequest{GenerationConfig: dto.GeminiChatGenerationConfig{
+				ThinkingConfig: &dto.GeminiThinkingConfig{ThinkingBudget: new(0)},
+			}},
+			expected: "none",
+		},
+		{
+			name:        "Gemini thinking budget maps to medium",
+			path:        "/v1beta/models/gemini-2.5-pro:generateContent",
+			relayFormat: types.RelayFormatGemini,
+			request: &dto.GeminiChatRequest{GenerationConfig: dto.GeminiChatGenerationConfig{
+				ThinkingConfig: &dto.GeminiThinkingConfig{ThinkingBudget: new(4096)},
+			}},
+			expected: "medium",
 		},
 		{
 			name:        "Gemini uppercase enum thinking level is canonicalized",

@@ -16,14 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { CircleAlert } from 'lucide-react'
+import { CircleAlert, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  dotColorMap,
-  textColorMap,
-  type StatusVariant,
-} from '@/components/status-badge'
 import {
   Tooltip,
   TooltipContent,
@@ -33,22 +28,14 @@ import {
 import { formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { getFirstResponseTimeColor, getResponseTimeColor } from '../lib/format'
+import {
+  type TimingTier,
+  getFirstResponseTimeTier,
+  getResponseTimeTier,
+  getTimingSegmentClass,
+  getTimingTextClass,
+} from '../lib/format'
 import type { LogOtherData } from '../types'
-
-/**
- * Softened fills for the full-height timing bar. The bar sits directly beside
- * dense numeric text, so the saturated `dotColorMap` tones (tuned for small
- * dots and badges) read as too high-contrast at that size; a translucent fill
- * keeps the status legible while matching the page's muted palette.
- */
-const barColorMap: Record<StatusVariant, string> = {
-  ...dotColorMap,
-  success: 'bg-success/90',
-  warning: 'bg-warning/80',
-  danger: 'bg-destructive/80',
-  neutral: 'bg-neutral/80',
-}
 
 interface TimingMetricsCellProps {
   useTimeSec: number
@@ -56,103 +43,165 @@ interface TimingMetricsCellProps {
   frtMs?: number
   isStream: boolean
   className?: string
-  /**
-   * `bar` (default) draws a full-height color segment beside the labels,
-   * matching the dense desktop table. `dot` swaps that segment for small
-   * status dots inline with each label, matching the lighter-weight status
-   * indicator used elsewhere on the mobile card.
-   */
+  /** Kept for compatibility with mobile card callers. */
   indicator?: 'bar' | 'dot'
   compact?: boolean
 }
 
 export function TimingMetricsCell(props: TimingMetricsCellProps) {
   const { t } = useTranslation()
-  const indicator = props.indicator ?? 'bar'
-  const showFirstToken = props.isStream
   const firstTokenSeconds =
-    props.frtMs != null && props.frtMs > 0 ? props.frtMs / 1000 : null
-  const firstTokenVariant: StatusVariant =
+    props.isStream && props.frtMs != null && props.frtMs > 0
+      ? props.frtMs / 1000
+      : null
+  const firstTokenTier: TimingTier =
     firstTokenSeconds == null
       ? 'neutral'
-      : getFirstResponseTimeColor(firstTokenSeconds)
-  const totalTimeVariant = getResponseTimeColor(
+      : getFirstResponseTimeTier(firstTokenSeconds)
+  const totalTimeTier = getResponseTimeTier(
     props.useTimeSec,
     props.completionTokens
   )
   const firstTokenLabel =
-    firstTokenSeconds == null ? t('N/A') : formatUseTime(firstTokenSeconds)
+    firstTokenSeconds == null ? null : formatUseTime(firstTokenSeconds)
   const totalTimeLabel = formatUseTime(props.useTimeSec)
 
-  const labels = (
-    <div
-      className={cn(
-        'flex min-h-8 min-w-0 flex-col justify-center gap-0.5 text-xs leading-tight',
-        props.compact &&
-          'min-h-0 flex-row flex-wrap items-center gap-x-2.5 gap-y-1'
-      )}
-    >
-      {showFirstToken && (
-        <div className='flex items-baseline gap-1.5'>
-          {indicator === 'dot' && (
-            <span
-              aria-hidden
-              className={cn(
-                'size-1.5 shrink-0 rounded-full',
-                dotColorMap[firstTokenVariant]
-              )}
-            />
-          )}
-          <span className='text-muted-foreground shrink-0'>
-            {t('First token')}
-          </span>
-          <span className={cn('tabular-nums', textColorMap[firstTokenVariant])}>
-            {firstTokenLabel}
-          </span>
-        </div>
-      )}
-      <div className='flex items-baseline gap-1.5'>
-        {indicator === 'dot' && (
-          <span
-            aria-hidden
-            className={cn(
-              'size-1.5 shrink-0 rounded-full',
-              dotColorMap[totalTimeVariant]
-            )}
-          />
-        )}
-        <span className='text-muted-foreground shrink-0'>{t('Duration')}</span>
-        <span className={cn('tabular-nums', textColorMap[totalTimeVariant])}>
-          {totalTimeLabel}
-        </span>
-      </div>
-    </div>
-  )
+  const ttftSharePercent =
+    firstTokenSeconds != null && props.useTimeSec > 0
+      ? Math.min(100, Math.round((firstTokenSeconds / props.useTimeSec) * 100))
+      : null
+  const tokensPerSecond =
+    props.useTimeSec > 0 && props.completionTokens > 0
+      ? Math.round(props.completionTokens / props.useTimeSec)
+      : null
 
-  if (indicator === 'dot') {
+  if (props.compact) {
     return (
-      <div className={cn('flex items-stretch', props.className)}>{labels}</div>
+      <div
+        data-slot='timing-metrics-cell'
+        className={cn(
+          'inline-flex h-5 max-w-full min-w-0 items-stretch overflow-hidden rounded-md text-[11px] leading-none',
+          props.className
+        )}
+      >
+        <span
+          className={cn(
+            'inline-flex items-center justify-center gap-1 px-1.5 font-mono leading-none font-medium tabular-nums',
+            getTimingSegmentClass(totalTimeTier, 'primary')
+          )}
+        >
+          <span className='font-sans opacity-70'>{t('Duration')}</span>
+          <span>{totalTimeLabel}</span>
+        </span>
+        {firstTokenLabel && (
+          <>
+            <span
+              aria-hidden='true'
+              className='bg-background/80 w-px shrink-0'
+            />
+            <span
+              className={cn(
+                'inline-flex items-center justify-center gap-0.5 px-1.5 font-mono leading-none tabular-nums',
+                getTimingSegmentClass(firstTokenTier, 'secondary')
+              )}
+            >
+              <Zap
+                className='size-2.5 shrink-0 opacity-75'
+                aria-hidden='true'
+              />
+              <span className='font-sans opacity-75'>{t('First token')}</span>
+              <span>{firstTokenLabel}</span>
+            </span>
+          </>
+        )}
+      </div>
     )
   }
 
   return (
-    <div className={cn('flex items-stretch gap-2', props.className)}>
-      <span
-        aria-hidden
-        className={cn(
-          'flex w-1 shrink-0 flex-col overflow-hidden rounded-full',
-          !showFirstToken && barColorMap[totalTimeVariant]
-        )}
-      >
-        {showFirstToken && (
-          <>
-            <span className={cn('flex-1', barColorMap[firstTokenVariant])} />
-            <span className={cn('flex-1', barColorMap[totalTimeVariant])} />
-          </>
-        )}
-      </span>
-      {labels}
-    </div>
+    <TooltipProvider delay={200}>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <div
+              data-slot='timing-metrics-cell'
+              className={cn(
+                'mx-auto inline-flex h-6 items-stretch justify-center overflow-hidden rounded-md',
+                props.className
+              )}
+            />
+          }
+        >
+          <span
+            data-slot='timing-duration-segment'
+            data-tier={totalTimeTier}
+            className={cn(
+              'inline-flex min-w-[50px] items-center justify-center px-2 font-mono text-xs leading-none font-medium tabular-nums',
+              getTimingSegmentClass(totalTimeTier, 'primary')
+            )}
+          >
+            {totalTimeLabel}
+          </span>
+          {firstTokenLabel && (
+            <>
+              <span
+                aria-hidden='true'
+                className='bg-background/85 w-px shrink-0'
+              />
+              <span
+                data-slot='timing-frt-segment'
+                data-tier={firstTokenTier}
+                className={cn(
+                  'inline-flex min-w-[54px] items-center justify-center gap-1 px-1.5 font-mono text-[11px] leading-none tabular-nums',
+                  getTimingSegmentClass(firstTokenTier, 'secondary')
+                )}
+              >
+                <Zap
+                  className='size-2.5 shrink-0 opacity-75'
+                  aria-hidden='true'
+                />
+                <span>{firstTokenLabel}</span>
+              </span>
+            </>
+          )}
+        </TooltipTrigger>
+        <TooltipContent side='top' className='space-y-1 text-xs'>
+          <div className='flex items-center justify-between gap-4'>
+            <span className='text-muted-foreground'>{t('Duration')}</span>
+            <span
+              className={cn(
+                'font-mono font-semibold tabular-nums',
+                getTimingTextClass(totalTimeTier)
+              )}
+            >
+              {totalTimeLabel}
+            </span>
+          </div>
+          {firstTokenLabel && (
+            <div className='flex items-center justify-between gap-4'>
+              <span className='text-muted-foreground'>{t('First token')}</span>
+              <span
+                className={cn(
+                  'font-mono font-medium tabular-nums',
+                  getTimingTextClass(firstTokenTier)
+                )}
+              >
+                {firstTokenLabel}
+                {ttftSharePercent != null ? ` (${ttftSharePercent}%)` : ''}
+              </span>
+            </div>
+          )}
+          {tokensPerSecond != null && (
+            <div className='flex items-center justify-between gap-4'>
+              <span className='text-muted-foreground'>{t('Throughput')}</span>
+              <span className='font-mono tabular-nums'>
+                {tokensPerSecond} t/s
+              </span>
+            </div>
+          )}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
-import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
+import { Brain, GitBranch, Sparkles, KeyRound } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -57,9 +57,11 @@ import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
+  formatReasoningEffort,
   decodeBillingExprB64,
   getCacheHitRateMetrics,
-  getCacheHitRateTextClass,
+  getReasoningEffortBadgeClass,
+  getReasoningEffortVariant,
   getTieredBillingSummary,
   hasAnyCacheTokens,
   parseLogOther,
@@ -75,6 +77,7 @@ import {
   isPerCallBilling,
 } from '../../lib/utils'
 import type { LogOtherData } from '../../types'
+import { CacheHitRateCell } from '../cache-hit-rate-cell'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
@@ -706,6 +709,46 @@ export function useCommonLogsColumns(
         meta: { mobileTitle: true },
       },
       {
+        id: 'reasoning_effort',
+        header: t('Thinking Level'),
+        accessorFn: (row) =>
+          parseLogOther(row.other)?.reasoning_effort?.trim() ?? '',
+        cell: ({ row }) => {
+          const log = row.original
+          if (!isDisplayableLogType(log.type)) return null
+
+          const other = parseLogOther(log.other)
+          const rawEffort = other?.reasoning_effort?.trim() ?? ''
+          if (!rawEffort) {
+            return <span className='text-muted-foreground text-xs'>-</span>
+          }
+
+          const displayLabel = formatReasoningEffort(rawEffort, t)
+          const tooltipTitle =
+            displayLabel.toLowerCase() === rawEffort.toLowerCase()
+              ? `${t('Thinking Level')}: ${displayLabel}`
+              : `${t('Thinking Level')}: ${displayLabel} (${rawEffort})`
+
+          return (
+            <StatusBadge
+              data-slot='reasoning-effort-cell'
+              label={displayLabel}
+              icon={Brain}
+              variant={getReasoningEffortVariant(rawEffort)}
+              size='sm'
+              copyable={false}
+              title={tooltipTitle}
+              className={cn(
+                'h-6 rounded-md border px-2 py-0.5 text-xs',
+                getReasoningEffortBadgeClass(rawEffort)
+              )}
+            />
+          )
+        },
+        meta: { label: t('Thinking Level') },
+        size: 108,
+      },
+      {
         accessorKey: 'is_stream',
         header: t('Stream'),
         cell: ({ row }) => {
@@ -795,34 +838,15 @@ export function useCommonLogsColumns(
           if (!isDisplayableLogType(log.type)) return null
 
           const other = parseLogOther(log.other)
-          const {
-            cacheReadTokens,
-            totalInputTokens,
-            formattedPercent,
-            tone,
-          } = getCacheHitRateMetrics(log.prompt_tokens || 0, other)
-
-          const displayPercent = formattedPercent ?? '0%'
-          const tooltipText =
-            totalInputTokens > 0
-              ? `${t('Cache Hit Rate')}: ${displayPercent} (${cacheReadTokens.toLocaleString()} / ${totalInputTokens.toLocaleString()})`
-              : `${t('Cache Hit Rate')}: 0%`
-
           return (
-            <span
-              data-slot='cache-hit-rate-cell'
-              title={tooltipText}
-              className={cn(
-                'font-mono text-xs tabular-nums',
-                getCacheHitRateTextClass(formattedPercent ? tone : 'zero')
-              )}
-            >
-              {displayPercent}
-            </span>
+            <CacheHitRateCell
+              promptTokens={log.prompt_tokens || 0}
+              other={other}
+            />
           )
         },
         meta: { label: t('Cache Hit Rate') },
-        size: 96,
+        size: 100,
       },
       {
         accessorKey: 'quota',
@@ -854,14 +878,18 @@ export function useCommonLogsColumns(
           const other = parseLogOther(log.other)
 
           return (
-            <TimingMetricsCell
-              useTimeSec={useTime}
-              completionTokens={log.completion_tokens}
-              frtMs={other?.frt}
-              isStream={log.is_stream}
-            />
+            <div className='flex w-full items-center justify-center'>
+              <TimingMetricsCell
+                useTimeSec={useTime}
+                completionTokens={log.completion_tokens}
+                frtMs={other?.frt}
+                isStream={log.is_stream}
+              />
+            </div>
           )
         },
+        meta: { label: t('Timing') },
+        size: 128,
       },
 
       {
