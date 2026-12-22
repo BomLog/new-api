@@ -25,6 +25,8 @@ import { MOTION_TRANSITION } from '@/lib/motion'
 import {
   ACCOUNT_PASSWORD_MAX_LENGTH,
   ACCOUNT_PASSWORD_MIN_LENGTH,
+  NEW_USER_PASSWORD_MIN_CATEGORIES,
+  type PasswordCharacterCategory,
 } from '@/lib/password-policy'
 import { cn } from '@/lib/utils'
 
@@ -35,39 +37,55 @@ import {
   type PasswordStrengthScore,
 } from './password-strength-utils'
 
-const STRENGTH_SEGMENTS = [1, 2, 3, 4] as const
-
 const RULE_LABELS: Record<PasswordStrengthRuleId, string> = {
   length: '8–128 characters',
+  characterTypes: 'At least 2 character types ({{count}}/2)',
   long: '15 or more characters',
   case: 'Uppercase and lowercase letters',
   digit: 'A number',
   symbol: 'A symbol',
 }
 
+const CHARACTER_CATEGORY_ITEMS: ReadonlyArray<{
+  id: PasswordCharacterCategory
+  labelKey: string
+}> = [
+  { id: 'uppercase', labelKey: 'Uppercase letters' },
+  { id: 'lowercase', labelKey: 'Lowercase letters' },
+  { id: 'digit', labelKey: 'Digits' },
+  { id: 'symbol', labelKey: 'Symbols' },
+]
+
+type MeterToneName = 'empty' | 'red' | 'yellow' | 'green'
+
 const METER_TONES: Record<
   PasswordStrengthScore,
-  { bar: string; text: string }
+  { name: MeterToneName; bar: string; text: string }
 > = {
   0: {
+    name: 'empty',
     bar: 'bg-muted-foreground/30',
     text: 'text-muted-foreground',
   },
   1: {
-    bar: 'bg-destructive',
-    text: 'text-destructive',
+    name: 'red',
+    bar: 'bg-red-500',
+    text: 'text-red-600 dark:text-red-400',
   },
   2: {
+    name: 'yellow',
     bar: 'bg-amber-500',
-    text: 'text-amber-700 dark:text-amber-400',
+    text: 'text-amber-600 dark:text-amber-400',
   },
   3: {
-    bar: 'bg-sky-500',
-    text: 'text-sky-700 dark:text-sky-400',
+    name: 'green',
+    bar: 'bg-emerald-500',
+    text: 'text-emerald-600 dark:text-emerald-400',
   },
   4: {
+    name: 'green',
     bar: 'bg-emerald-500',
-    text: 'text-emerald-700 dark:text-emerald-400',
+    text: 'text-emerald-600 dark:text-emerald-400',
   },
 }
 
@@ -76,6 +94,7 @@ type PasswordStrengthProps = {
   className?: string
   id?: string
   quietWhenEmpty?: boolean
+  requireCharacterTypes?: boolean
 }
 
 type PasswordRuleItemProps = {
@@ -126,13 +145,23 @@ export function PasswordStrength(props: PasswordStrengthProps) {
   const { t } = useTranslation()
   const shouldReduceMotion = useReducedMotion()
   const value = props.value
-  const strength = useMemo(() => evaluatePasswordStrength(value), [value])
+  const requireCharacterTypes = props.requireCharacterTypes === true
+  const strength = useMemo(
+    () => evaluatePasswordStrength(value, { requireCharacterTypes }),
+    [requireCharacterTypes, value]
+  )
   const [settledAnnouncement, setSettledAnnouncement] = useState('')
   const tone = METER_TONES[strength.score]
   const isEmpty = strength.lengthState === 'empty'
   const requirementRule = strength.rules.find((rule) => rule.id === 'length')
+  const characterTypesRule = strength.rules.find(
+    (rule) => rule.id === 'characterTypes'
+  )
   const suggestionRules = useMemo(
-    () => strength.rules.filter((rule) => rule.id !== 'length'),
+    () =>
+      strength.rules.filter(
+        (rule) => rule.id !== 'length' && rule.id !== 'characterTypes'
+      ),
     [strength.rules]
   )
   const unmetSuggestionLabels = useMemo(
@@ -152,6 +181,13 @@ export function PasswordStrength(props: PasswordStrengthProps) {
       count: strength.characterCount - ACCOUNT_PASSWORD_MAX_LENGTH,
     })
   }
+  const matchedCategoryCount = Math.min(
+    strength.categories.count,
+    NEW_USER_PASSWORD_MIN_CATEGORIES
+  )
+  const characterTypesLabel = t('At least 2 character types ({{count}}/2)', {
+    count: matchedCategoryCount,
+  })
   let requirementStatusLabel = t('Password requirements not met')
   let requirementStatusTone = 'text-destructive'
   if (isEmpty) {
@@ -200,7 +236,6 @@ export function PasswordStrength(props: PasswordStrengthProps) {
 
   useEffect(() => {
     if (!announcement) {
-      setSettledAnnouncement('')
       return
     }
 
@@ -211,11 +246,15 @@ export function PasswordStrength(props: PasswordStrengthProps) {
     return () => window.clearTimeout(timeoutId)
   }, [announcement])
 
+  const liveAnnouncement = announcement ? settledAnnouncement : ''
+
   if (props.quietWhenEmpty && !value) return null
 
   const transition = shouldReduceMotion
     ? MOTION_TRANSITION.none
     : MOTION_TRANSITION.spring
+
+  const progressScale = strength.score / 4
 
   return (
     <div id={props.id} className={cn('w-full', props.className)}>
@@ -226,25 +265,20 @@ export function PasswordStrength(props: PasswordStrengthProps) {
         aria-valuemax={4}
         aria-valuenow={strength.score}
         aria-valuetext={t(strength.labelKey)}
-        className='grid grid-cols-4 gap-1.5'
+        className='bg-muted relative h-2 w-full overflow-hidden rounded-full'
       >
-        {STRENGTH_SEGMENTS.map((segment) => (
-          <div
-            key={segment}
-            className='bg-muted relative h-1.5 overflow-hidden rounded-full'
-          >
-            <motion.span
-              aria-hidden='true'
-              className={cn(
-                'absolute inset-0 origin-left rounded-full',
-                tone.bar
-              )}
-              initial={false}
-              animate={{ scaleX: segment <= strength.score ? 1 : 0 }}
-              transition={transition}
-            />
-          </div>
-        ))}
+        <motion.span
+          aria-hidden='true'
+          data-slot='password-strength-bar'
+          data-tone={tone.name}
+          className={cn(
+            'absolute inset-y-0 left-0 w-full origin-left rounded-full transition-colors',
+            tone.bar
+          )}
+          initial={false}
+          animate={{ scaleX: progressScale }}
+          transition={transition}
+        />
       </div>
 
       <div className='mt-2 flex min-h-5 items-center justify-between gap-3 text-xs'>
@@ -264,7 +298,7 @@ export function PasswordStrength(props: PasswordStrengthProps) {
         <p className='text-foreground mb-1.5 text-xs font-medium'>
           {t('Password requirement')}
         </p>
-        <ul>
+        <ul className='space-y-1.5'>
           {requirementRule && (
             <PasswordRuleItem
               rule={requirementRule}
@@ -272,7 +306,50 @@ export function PasswordStrength(props: PasswordStrengthProps) {
               shouldReduceMotion={shouldReduceMotion}
             />
           )}
+          {characterTypesRule && (
+            <PasswordRuleItem
+              rule={characterTypesRule}
+              label={characterTypesLabel}
+              shouldReduceMotion={shouldReduceMotion}
+            />
+          )}
         </ul>
+        {requireCharacterTypes && (
+          <ul
+            aria-label={characterTypesLabel}
+            className='mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1 pl-5'
+          >
+            {CHARACTER_CATEGORY_ITEMS.map((item) => {
+              const met = strength.categories[item.id]
+              return (
+                <li
+                  key={item.id}
+                  data-slot='password-category-item'
+                  data-met={met ? 'true' : 'false'}
+                  className={cn(
+                    'flex items-center gap-1.5 text-xs transition-colors',
+                    met
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-muted-foreground'
+                  )}
+                >
+                  <Check
+                    aria-hidden='true'
+                    className={cn(
+                      'size-3 shrink-0 transition-opacity',
+                      met ? 'opacity-100' : 'opacity-25'
+                    )}
+                    strokeWidth={2.5}
+                  />
+                  <span>{t(item.labelKey)}</span>
+                  <span className='sr-only'>
+                    {met ? t('Met') : t('Not met')}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
       </div>
 
       <div className='mt-3'>
@@ -292,7 +369,7 @@ export function PasswordStrength(props: PasswordStrengthProps) {
       </div>
 
       <p aria-live='polite' className='sr-only'>
-        {settledAnnouncement}
+        {liveAnnouncement}
       </p>
     </div>
   )

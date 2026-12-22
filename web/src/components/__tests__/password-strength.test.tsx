@@ -21,7 +21,12 @@ import userEvent from '@testing-library/user-event'
 import { useForm } from 'react-hook-form'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { accountPasswordSchema } from '@/lib/password-policy'
+import { registerFormSchema } from '@/features/auth/constants'
+import {
+  NEW_USER_PASSWORD_COMPLEXITY_ERROR,
+  accountPasswordSchema,
+  newUserPasswordSchema,
+} from '@/lib/password-policy'
 
 import { PasswordInput } from '../password-input'
 import {
@@ -82,6 +87,105 @@ describe('password length requirement', () => {
       expect(accountPasswordSchema.safeParse(password).success).toBe(true)
     }
   )
+})
+
+describe('new user password policy (min 8 chars + at least 2 of 4 categories)', () => {
+  test.each([
+    ['7 chars with all 4 categories', 'Aa1!Aa1', false],
+    ['129 chars with all 4 categories', `Aa1!${'a'.repeat(125)}`, false],
+    ['digits only', '12345678', false],
+    ['lowercase only', 'abcdefgh', false],
+    ['uppercase only', 'ABCDEFGH', false],
+    ['symbols only', '!@#$%^&*', false],
+    ['CJK only', '密码测试密码测试', false],
+    ['emoji symbols only', '🔒'.repeat(8), false],
+    ['uppercase + lowercase', 'Abcdefgh', true],
+    ['lowercase + digit', 'abcdef12', true],
+    ['lowercase + symbol', 'abcdef!@', true],
+    ['uppercase + digit', 'ABCDEF12', true],
+    ['uppercase + symbol', 'ABCDEF!@', true],
+    ['digit + symbol', '123456!@', true],
+    ['Unicode + digit + symbol', '密码测试123!', true],
+    ['whitespace preserved with 2 categories', '  abcdef12  ', true],
+    ['128 runes with 2 categories', `A${'🔒'.repeat(127)}`, true],
+  ])(
+    '%s (%s): meter and new-user schema agree (%s)',
+    (_name, password, accepted) => {
+      expect(
+        evaluatePasswordStrength(password, { requireCharacterTypes: true })
+          .meetsRequirements
+      ).toBe(accepted)
+      expect(newUserPasswordSchema.safeParse(password).success).toBe(accepted)
+    }
+  )
+
+  test('registerFormSchema rejects single-category passwords with the complexity error', () => {
+    const result = registerFormSchema.safeParse({
+      username: 'alice',
+      password: '12345678',
+      confirmPassword: '12345678',
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe(
+        NEW_USER_PASSWORD_COMPLEXITY_ERROR
+      )
+    }
+  })
+
+  test('renders live 4-category detection and blocks single-category passwords when requireCharacterTypes is enabled', () => {
+    const { container, rerender } = render(
+      <PasswordStrength value='' requireCharacterTypes />
+    )
+
+    expect(
+      screen.getByText('At least 2 character types (0/2)')
+    ).toBeInTheDocument()
+    expect(
+      container.querySelectorAll('[data-slot="password-category-item"]')
+    ).toHaveLength(4)
+
+    rerender(<PasswordStrength value='12345678' requireCharacterTypes />)
+    expect(
+      screen.getByText('At least 2 character types (1/2)')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Password requirements not met')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('meter', { name: 'Password strength' })
+    ).toHaveAttribute('aria-valuenow', '1')
+    expect(
+      container.querySelector('[data-slot="password-strength-bar"]')
+    ).toHaveAttribute('data-tone', 'red')
+    expect(
+      container.querySelectorAll(
+        '[data-slot="password-category-item"][data-met="true"]'
+      )
+    ).toHaveLength(1)
+
+    rerender(<PasswordStrength value='12345678a' requireCharacterTypes />)
+    expect(
+      screen.getByText('At least 2 character types (2/2)')
+    ).toBeInTheDocument()
+    expect(screen.getByText('Password requirements met')).toBeInTheDocument()
+    expect(
+      container.querySelector('[data-slot="password-strength-bar"]')
+    ).toHaveAttribute('data-tone', 'yellow')
+    expect(
+      container.querySelectorAll(
+        '[data-slot="password-category-item"][data-met="true"]'
+      )
+    ).toHaveLength(2)
+
+    rerender(
+      <PasswordStrength value='Forest7!Lake2026' requireCharacterTypes />
+    )
+    expect(
+      container.querySelector('[data-slot="password-strength-bar"]')
+    ).toHaveAttribute('data-tone', 'green')
+  })
 })
 
 describe('password strength score', () => {

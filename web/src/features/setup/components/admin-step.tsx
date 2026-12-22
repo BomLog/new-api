@@ -107,6 +107,7 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
             <PasswordStrength
               id='setup-admin-password-strength'
               value={passwordValue}
+              requireCharacterTypes
             />
             <FormMessage />
           </FormItem>

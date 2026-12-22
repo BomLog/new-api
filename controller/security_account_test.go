@@ -22,6 +22,7 @@ import (
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
@@ -905,4 +906,174 @@ func TestSecurityAccountUnbindPreservesUsableLoginMethod(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateNewUserPasswordPolicy(t *testing.T) {
+	cases := []struct {
+		name     string
+		password string
+		wantErr  error
+	}{
+		{"too short with all four classes", "Aa1!Aa1", common.ErrAccountPasswordLength},
+		{"too long with all four classes", "Aa1!" + strings.Repeat("a", 125), common.ErrAccountPasswordLength},
+		{"digits only", "12345678", common.ErrNewUserPasswordComplexity},
+		{"lowercase only", "abcdefgh", common.ErrNewUserPasswordComplexity},
+		{"uppercase only", "ABCDEFGH", common.ErrNewUserPasswordComplexity},
+		{"symbols only", "!@#$%^&*", common.ErrNewUserPasswordComplexity},
+		{"cjk letters only", "密码测试密码测试", common.ErrNewUserPasswordComplexity},
+		{"emoji symbols only", strings.Repeat("🔒", 8), common.ErrNewUserPasswordComplexity},
+		{"upper and lower", "Abcdefgh", nil},
+		{"lower and digit", "abcdef12", nil},
+		{"lower and symbol", "abcdef!@", nil},
+		{"upper and digit", "ABCDEF12", nil},
+		{"upper and symbol", "ABCDEF!@", nil},
+		{"digit and symbol", "123456!@", nil},
+		{"cjk with digit and symbol", "密码测试123!", nil},
+		{"whitespace preserved with two classes", "   abcdef12   ", nil},
+		{"max 128 unicode runes with two classes", "A" + strings.Repeat("🔒", 127), nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := common.ValidateNewUserPassword(tc.password)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	// Updating an existing account password keeps length-only validation.
+	require.NoError(t, common.ValidateNewAccountPassword("abcdefgh"))
+	require.NoError(t, common.ValidateNewAccountPassword("12345678"))
+}
+
+func TestNewUserCreationEnforcesPasswordPolicy(t *testing.T) {
+	t.Run("self registration rejects single-class password without consuming email code and accepts two classes", func(t *testing.T) {
+		setupSecurityEnrollmentTest(t)
+		db, logDB := model.DB, model.LOG_DB
+		t.Cleanup(func() {
+			if sqlDB, err := logDB.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+			if sqlDB, err := db.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+		})
+		previousRegister := common.RegisterEnabled
+		previousPasswordRegister := common.PasswordRegisterEnabled
+		previousEmailVerification := common.EmailVerificationEnabled
+		previousDefaultToken := constant.GenerateDefaultToken
+		t.Cleanup(func() {
+			common.RegisterEnabled = previousRegister
+			common.PasswordRegisterEnabled = previousPasswordRegister
+			common.EmailVerificationEnabled = previousEmailVerification
+			constant.GenerateDefaultToken = previousDefaultToken
+		})
+		common.RegisterEnabled = true
+		common.PasswordRegisterEnabled = true
+		common.EmailVerificationEnabled = true
+		constant.GenerateDefaultToken = false
+
+		const email = "new-user@example.com"
+		const code = "654321"
+		common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
+
+		engine := gin.New()
+		engine.POST("/api/user/register", Register)
+
+		weakBody, err := common.Marshal(model.User{
+			Username:         "weak-reg",
+			Password:         "12345678",
+			Email:            email,
+			VerificationCode: code,
+		})
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(string(weakBody))))
+		assert.Contains(t, rec.Body.String(), `"success":false`)
+		assert.Contains(t, rec.Body.String(), common.ErrNewUserPasswordComplexity.Error())
+		assert.True(t, common.VerifyCodeWithKey(email, code, common.EmailVerificationPurpose), "rejected password must not consume verification code")
+
+		var count int64
+		require.NoError(t, model.DB.Model(&model.User{}).Where("username = ?", "weak-reg").Count(&count).Error)
+		assert.Zero(t, count)
+
+		validBody, err := common.Marshal(model.User{
+			Username:         "strong-reg",
+			Password:         "Abcdefgh",
+			Email:            email,
+			VerificationCode: code,
+		})
+		require.NoError(t, err)
+		rec = httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(string(validBody))))
+		assert.Contains(t, rec.Body.String(), `"success":true`)
+	})
+
+	t.Run("admin create user rejects single-class password and accepts two classes", func(t *testing.T) {
+		_, identity, _ := setupAdminUserTest(t)
+		db, logDB := model.DB, model.LOG_DB
+		t.Cleanup(func() {
+			if sqlDB, err := logDB.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+			if sqlDB, err := db.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+		})
+
+		rec := adminUserRequest(http.MethodPost, "/api/user/", `{"username":"weak-admin-create","password":"abcdefgh","role":1}`, "", identity, common.RoleAdminUser, nil, CreateUser)
+		assert.Contains(t, rec.Body.String(), `"success":false`)
+		assert.Contains(t, rec.Body.String(), common.ErrNewUserPasswordComplexity.Error())
+
+		var count int64
+		require.NoError(t, model.DB.Model(&model.User{}).Where("username = ?", "weak-admin-create").Count(&count).Error)
+		assert.Zero(t, count)
+
+		rec = adminUserRequest(http.MethodPost, "/api/user/", `{"username":"valid-admin-create","password":"abcdef12","role":1}`, "", identity, common.RoleAdminUser, nil, CreateUser)
+		assert.Contains(t, rec.Body.String(), `"success":true`)
+		require.NoError(t, model.DB.Model(&model.User{}).Where("username = ?", "valid-admin-create").Count(&count).Error)
+		assert.EqualValues(t, 1, count)
+	})
+
+	t.Run("initial setup rejects single-class password and accepts two classes", func(t *testing.T) {
+		setupSecurityEnrollmentTest(t)
+		db, logDB := model.DB, model.LOG_DB
+		t.Cleanup(func() {
+			if sqlDB, err := logDB.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+			if sqlDB, err := db.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
+		})
+		require.NoError(t, model.DB.AutoMigrate(&model.Setup{}))
+		require.NoError(t, model.DB.Exec("DELETE FROM users").Error)
+		require.NoError(t, model.DB.Exec("DELETE FROM setups").Error)
+		previousSetup := constant.Setup
+		t.Cleanup(func() { constant.Setup = previousSetup })
+		constant.Setup = false
+
+		engine := gin.New()
+		engine.POST("/api/setup", PostSetup)
+
+		weakPayload := `{"username":"rootadmin","password":"12345678","confirmPassword":"12345678","SelfUseModeEnabled":false,"DemoSiteEnabled":false}`
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(weakPayload))
+		req.Header.Set("Content-Type", "application/json")
+		engine.ServeHTTP(rec, req)
+		assert.Contains(t, rec.Body.String(), `"success":false`)
+		assert.Contains(t, rec.Body.String(), common.ErrNewUserPasswordComplexity.Error())
+		assert.False(t, constant.Setup)
+
+		validPayload := `{"username":"rootadmin","password":"Abcdefgh","confirmPassword":"Abcdefgh","SelfUseModeEnabled":false,"DemoSiteEnabled":false}`
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(validPayload))
+		req.Header.Set("Content-Type", "application/json")
+		engine.ServeHTTP(rec, req)
+		assert.Contains(t, rec.Body.String(), `"success":true`)
+		assert.True(t, constant.Setup)
+	})
 }

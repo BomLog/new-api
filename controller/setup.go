@@ -82,11 +82,8 @@ func PostSetup(c *gin.Context) {
 			common.ApiErrorT(c, "Passwords do not match")
 			return
 		}
-		if err := common.ValidateNewAccountPassword(req.Password); err != nil {
-			c.JSON(200, gin.H{
-				"success": false,
-				"message": err.Error(),
-			})
+		if err := common.ValidateNewUserPassword(req.Password); err != nil {
+			common.ApiErrorT(c, err.Error())
 			return
 		}
 		hashedPassword, err := common.HashAccountPassword(req.Password)

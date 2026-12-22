@@ -100,4 +100,24 @@ it('creating a user shows the password requirement before anything is typed', as
   expect(password).toHaveAccessibleDescription(
     expect.stringContaining('8–128 characters')
   )
+  expect(password).toHaveAccessibleDescription(
+    expect.stringContaining('At least 2 character types (0/2)')
+  )
+})
+
+it('creating a user blocks submitting a single-category password with a clear error', async () => {
+  const user = userEvent.setup()
+  const postSpy = vi.spyOn(api, 'post')
+  renderDrawer()
+
+  await user.type(await screen.findByLabelText('Username'), 'new-member')
+  await user.type(await screen.findByLabelText('Password'), '12345678')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+  expect(
+    await screen.findByText(
+      'Password must include at least 2 of the following: uppercase letters, lowercase letters, numbers, or symbols.'
+    )
+  ).toBeInTheDocument()
+  expect(postSpy).not.toHaveBeenCalled()
 })

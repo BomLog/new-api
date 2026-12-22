@@ -254,8 +254,12 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := common.Validate.Struct(&user); err != nil {
+	if err := common.Validate.StructExcept(&user, "Password"); err != nil {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
+		return
+	}
+	if err := common.ValidateNewUserPassword(user.Password); err != nil {
+		common.ApiErrorT(c, err.Error())
 		return
 	}
 	verifiedEmail := ""
@@ -1025,8 +1029,12 @@ func CreateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := common.Validate.Struct(&user); err != nil {
+	if err := common.Validate.StructExcept(&user, "Password"); err != nil {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
+		return
+	}
+	if err := common.ValidateNewUserPassword(user.Password); err != nil {
+		common.ApiErrorT(c, err.Error())
 		return
 	}
 	if !common.IsValidateRole(user.Role) {

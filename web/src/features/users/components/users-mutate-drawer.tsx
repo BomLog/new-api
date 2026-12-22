@@ -20,7 +20,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { Pencil } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -76,7 +76,11 @@ import {
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { accountPasswordSchema } from '@/lib/password-policy'
+import {
+  ACCOUNT_PASSWORD_LENGTH_ERROR,
+  accountPasswordSchema,
+  getNewUserPasswordError,
+} from '@/lib/password-policy'
 import { ROLE } from '@/lib/roles'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -167,17 +171,27 @@ export function UsersMutateDrawer({
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
 
-  const currentQuotaRaw = form.watch('quota_dollars') || 0
-  const selectedRole = form.watch('role')
+  const currentQuotaRaw =
+    useWatch({ control: form.control, name: 'quota_dollars' }) || 0
+  const selectedRole = useWatch({ control: form.control, name: 'role' })
   const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
   const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
 
   const onSubmit = async (data: UserFormValues) => {
-    if (!isUpdate || data.password) {
-      if (!accountPasswordSchema.safeParse(data.password ?? '').success) {
+    if (!isUpdate) {
+      const passwordError = getNewUserPasswordError(data.password ?? '')
+      if (passwordError) {
         form.setError('password', {
           type: 'manual',
-          message: t('Password must contain between 8 and 128 characters.'),
+          message: t(passwordError),
+        })
+        return
+      }
+    } else if (data.password) {
+      if (!accountPasswordSchema.safeParse(data.password).success) {
+        form.setError('password', {
+          type: 'manual',
+          message: t(ACCOUNT_PASSWORD_LENGTH_ERROR),
         })
         return
       }
@@ -301,7 +315,7 @@ export function UsersMutateDrawer({
           <Form {...form}>
             <form
               id='user-form'
-              onSubmit={form.handleSubmit(onSubmit)}
+              onSubmit={(event) => void form.handleSubmit(onSubmit)(event)}
               className={sideDrawerFormClassName()}
             >
               {/* Basic Information */}
@@ -417,6 +431,7 @@ export function UsersMutateDrawer({
                         id='user-password-strength'
                         value={field.value ?? ''}
                         quietWhenEmpty={isUpdate}
+                        requireCharacterTypes={!isUpdate}
                       />
                       <FormMessage />
                     </FormItem>

@@ -19,7 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   ACCOUNT_PASSWORD_MAX_LENGTH,
   ACCOUNT_PASSWORD_MIN_LENGTH,
+  NEW_USER_PASSWORD_MIN_CATEGORIES,
   countPasswordCharacters,
+  detectPasswordCharacterCategories,
+  type PasswordCharacterCategories,
 } from '@/lib/password-policy'
 
 // A password is only guessable as a whole: one of these, ignoring case, with
@@ -50,19 +53,15 @@ const STRAIGHT_RUNS = [
   'asdfghjkl',
   'zxcvbnm',
 ]
-const LOWERCASE_PATTERN = /\p{Ll}/u
-const UPPERCASE_PATTERN = /\p{Lu}/u
-const DIGIT_PATTERN = /\p{N}/u
-const SYMBOL_PATTERN = /[\p{P}\p{S}]/u
-
-// Only the account length policy decides whether a password is accepted.
-// The other rules are strength hints and never block a password.
+// Only the account length policy decides whether a password is accepted by
+// default; new-user creation flows can also require at least 2 character types.
 export const PASSWORD_RECOMMENDED_LENGTH = 15
 const PASSWORD_GOOD_LENGTH = 12
 const PASSPHRASE_LENGTH = 20
 
 export type PasswordStrengthRuleId =
   | 'length'
+  | 'characterTypes'
   | 'long'
   | 'case'
   | 'digit'
@@ -82,13 +81,20 @@ type EvaluatedPasswordRule = {
   met: boolean
 }
 
+export type EvaluatePasswordStrengthOptions = {
+  requireCharacterTypes?: boolean
+}
+
 export type PasswordStrengthResult = {
   score: PasswordStrengthScore
   labelKey: PasswordStrengthLabel
   guessable: boolean
+  meetsLength: boolean
+  meetsCharacterTypes: boolean
   meetsRequirements: boolean
   characterCount: number
   lengthState: PasswordLengthState
+  categories: PasswordCharacterCategories
   rules: EvaluatedPasswordRule[]
 }
 
@@ -149,8 +155,10 @@ function getPasswordScore(
 }
 
 export function evaluatePasswordStrength(
-  password: string
+  password: string,
+  options?: EvaluatePasswordStrengthOptions
 ): PasswordStrengthResult {
+  const requireCharacterTypes = options?.requireCharacterTypes === true
   const characterCount = countPasswordCharacters(password)
   let lengthState: PasswordLengthState = 'valid'
   if (characterCount === 0) {
@@ -160,35 +168,45 @@ export function evaluatePasswordStrength(
   } else if (characterCount > ACCOUNT_PASSWORD_MAX_LENGTH) {
     lengthState = 'too-long'
   }
-  const meetsRequirements = lengthState === 'valid'
-  const hasLowercase = LOWERCASE_PATTERN.test(password)
-  const hasUppercase = UPPERCASE_PATTERN.test(password)
-  const hasDigit = DIGIT_PATTERN.test(password)
-  const hasSymbol = SYMBOL_PATTERN.test(password)
-  const variety = [hasLowercase, hasUppercase, hasDigit, hasSymbol].filter(
-    Boolean
-  ).length
+  const meetsLength = lengthState === 'valid'
+  const categories = detectPasswordCharacterCategories(password)
+  const meetsCharacterTypes =
+    categories.count >= NEW_USER_PASSWORD_MIN_CATEGORIES
+  const meetsRequirements = requireCharacterTypes
+    ? meetsLength && meetsCharacterTypes
+    : meetsLength
   const guessable = isGuessablePassword(password)
   const score = getPasswordScore(
     characterCount,
     meetsRequirements && !guessable,
-    variety
+    categories.count
   )
+
+  const rules: EvaluatedPasswordRule[] = requireCharacterTypes
+    ? [
+        { id: 'length', met: meetsLength },
+        { id: 'characterTypes', met: meetsCharacterTypes },
+        { id: 'long', met: characterCount >= PASSWORD_RECOMMENDED_LENGTH },
+      ]
+    : [
+        { id: 'length', met: meetsLength },
+        { id: 'long', met: characterCount >= PASSWORD_RECOMMENDED_LENGTH },
+        { id: 'case', met: categories.lowercase && categories.uppercase },
+        { id: 'digit', met: categories.digit },
+        { id: 'symbol', met: categories.symbol },
+      ]
 
   return {
     score,
     labelKey: STRENGTH_LABELS[score],
     guessable,
+    meetsLength,
+    meetsCharacterTypes,
     meetsRequirements,
     characterCount,
     lengthState,
-    rules: [
-      { id: 'length', met: meetsRequirements },
-      { id: 'long', met: characterCount >= PASSWORD_RECOMMENDED_LENGTH },
-      { id: 'case', met: hasLowercase && hasUppercase },
-      { id: 'digit', met: hasDigit },
-      { id: 'symbol', met: hasSymbol },
-    ],
+    categories,
+    rules,
   }
 }
 

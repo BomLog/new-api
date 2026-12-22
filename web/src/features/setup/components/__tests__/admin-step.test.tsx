@@ -54,3 +54,29 @@ it('a mismatched administrator password confirmation is announced on the confirm
     expect.stringContaining('Passwords do not match')
   )
 })
+
+it('shows live character-category detection while setting the initial administrator password', async () => {
+  const user = userEvent.setup()
+  render(<AdminStepFixture />)
+
+  const password = screen.getByLabelText('Password')
+  expect(password).toHaveAccessibleDescription(
+    expect.stringContaining('At least 2 character types (0/2)')
+  )
+
+  await user.type(password, '12345678')
+  expect(password).toHaveAccessibleDescription(
+    expect.stringContaining('At least 2 character types (1/2)')
+  )
+  expect(password).toHaveAccessibleDescription(
+    expect.stringContaining('Password requirements not met')
+  )
+
+  await user.type(password, 'A')
+  expect(password).toHaveAccessibleDescription(
+    expect.stringContaining('At least 2 character types (2/2)')
+  )
+  expect(password).toHaveAccessibleDescription(
+    expect.stringContaining('Password requirements met')
+  )
+})

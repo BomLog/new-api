@@ -8,24 +8,27 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
 
 const (
-	MinAccountPasswordLength = 8
-	MaxAccountPasswordLength = 128
-	accountPasswordMemory    = 19 * 1024
-	accountPasswordTime      = 2
-	accountPasswordSaltBytes = 16
-	accountPasswordKeyBytes  = 32
+	MinAccountPasswordLength     = 8
+	MaxAccountPasswordLength     = 128
+	MinNewUserPasswordCategories = 2
+	accountPasswordMemory        = 19 * 1024
+	accountPasswordTime          = 2
+	accountPasswordSaltBytes     = 16
+	accountPasswordKeyBytes      = 32
 )
 
 var (
-	ErrAccountPasswordLength = errors.New("Password must contain between 8 and 128 characters.")
-	ErrAccountPasswordSame   = errors.New("New password must be different from current password")
-	ErrPasswordLegacyLimit   = errors.New("Long passwords are unavailable until the password storage upgrade is complete.")
+	ErrAccountPasswordLength     = errors.New("Password must contain between 8 and 128 characters.")
+	ErrNewUserPasswordComplexity = errors.New("Password must include at least 2 of the following: uppercase letters, lowercase letters, numbers, or symbols.")
+	ErrAccountPasswordSame       = errors.New("New password must be different from current password")
+	ErrPasswordLegacyLimit       = errors.New("Long passwords are unavailable until the password storage upgrade is complete.")
 )
 
 // ValidateNewAccountPassword applies only when a user chooses a new password.
@@ -36,6 +39,39 @@ func ValidateNewAccountPassword(password string) error {
 		return ErrAccountPasswordLength
 	}
 	return nil
+}
+
+// ValidateNewUserPassword enforces length and minimum character-category rules
+// when creating a new user account (self-registration, admin user creation, and
+// initial root setup). Categories match Unicode general categories Lu, Ll, N,
+// and P/S so backend and frontend checks stay identical without restricting
+// printable Unicode characters or normalizing whitespace.
+func ValidateNewUserPassword(password string) error {
+	if err := ValidateNewAccountPassword(password); err != nil {
+		return err
+	}
+	var hasUpper, hasLower, hasDigit, hasSymbol bool
+	categories := 0
+	for _, r := range password {
+		switch {
+		case !hasUpper && unicode.Is(unicode.Lu, r):
+			hasUpper = true
+			categories++
+		case !hasLower && unicode.Is(unicode.Ll, r):
+			hasLower = true
+			categories++
+		case !hasDigit && unicode.Is(unicode.N, r):
+			hasDigit = true
+			categories++
+		case !hasSymbol && (unicode.Is(unicode.P, r) || unicode.Is(unicode.S, r)):
+			hasSymbol = true
+			categories++
+		}
+		if categories >= MinNewUserPasswordCategories {
+			return nil
+		}
+	}
+	return ErrNewUserPasswordComplexity
 }
 
 // HashAccountPassword is for account passwords, not MFA backup codes. The
