@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -324,46 +323,4 @@ func TestShouldDisableChannelIgnoresLocalErrors(t *testing.T) {
 			assert.Equal(t, wantHealth, events[1].Health, "the logged health matches the disable decision")
 		})
 	}
-}
-
-func TestRecordRelayErrorLogCapturesPublicReasoningEffort(t *testing.T) {
-	previousLogDB, previousLogType := model.LOG_DB, common.LogDatabaseType()
-	previousErrorLog := constant.ErrorLogEnabled
-	t.Cleanup(func() {
-		model.LOG_DB = previousLogDB
-		common.SetLogDatabaseType(previousLogType)
-		constant.ErrorLogEnabled = previousErrorLog
-	})
-
-	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := database.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, database.AutoMigrate(&model.Log{}))
-	model.LOG_DB = database
-	common.SetLogDatabaseType(common.DatabaseTypeSQLite)
-	constant.ErrorLogEnabled = true
-
-	gin.SetMode(gin.TestMode)
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	c.Set("id", 42)
-	c.Set("token_name", "dev-token")
-	c.Set("original_model", "claude-opus-4-6")
-	c.Set("token_id", 7)
-	c.Set("group", "default")
-	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now().Add(-time.Second))
-
-	apiErr := types.NewOpenAIError(errors.New("upstream overloaded"), types.ErrorCodeBadResponseStatusCode, http.StatusServiceUnavailable)
-	RecordRelayErrorLog(c, 9, apiErr, &relaycommon.RelayInfo{ReasoningEffort: "xhigh"})
-
-	var logs []model.Log
-	require.NoError(t, database.Find(&logs).Error)
-	require.Len(t, logs, 1)
-
-	var other map[string]any
-	require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &other))
-	assert.Equal(t, "xhigh", other["reasoning_effort"])
 }

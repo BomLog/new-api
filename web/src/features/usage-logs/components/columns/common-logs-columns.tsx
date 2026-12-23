@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
-import { Brain, GitBranch, Sparkles, KeyRound } from 'lucide-react'
+import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -57,11 +57,8 @@ import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
-  formatReasoningEffort,
   decodeBillingExprB64,
   getCacheHitRateMetrics,
-  getReasoningEffortBadgeClass,
-  getReasoningEffortVariant,
   getTieredBillingSummary,
   hasAnyCacheTokens,
   parseLogOther,
@@ -707,46 +704,6 @@ export function useCommonLogsColumns(
           )
         },
         meta: { mobileTitle: true },
-      },
-      {
-        id: 'reasoning_effort',
-        header: t('Thinking Level'),
-        accessorFn: (row) =>
-          parseLogOther(row.other)?.reasoning_effort?.trim() ?? '',
-        cell: ({ row }) => {
-          const log = row.original
-          if (!isDisplayableLogType(log.type)) return null
-
-          const other = parseLogOther(log.other)
-          const rawEffort = other?.reasoning_effort?.trim() ?? ''
-          if (!rawEffort) {
-            return <span className='text-muted-foreground text-xs'>-</span>
-          }
-
-          const displayLabel = formatReasoningEffort(rawEffort, t)
-          const tooltipTitle =
-            displayLabel.toLowerCase() === rawEffort.toLowerCase()
-              ? `${t('Thinking Level')}: ${displayLabel}`
-              : `${t('Thinking Level')}: ${displayLabel} (${rawEffort})`
-
-          return (
-            <StatusBadge
-              data-slot='reasoning-effort-cell'
-              label={displayLabel}
-              icon={Brain}
-              variant={getReasoningEffortVariant(rawEffort)}
-              size='sm'
-              copyable={false}
-              title={tooltipTitle}
-              className={cn(
-                'h-6 rounded-md border px-2 py-0.5 text-xs',
-                getReasoningEffortBadgeClass(rawEffort)
-              )}
-            />
-          )
-        },
-        meta: { label: t('Thinking Level') },
-        size: 108,
       },
       {
         accessorKey: 'is_stream',

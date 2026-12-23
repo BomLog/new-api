@@ -579,22 +579,9 @@ func reasoningEffortFromRequest(request dto.Request) string {
 		}
 		effort = req.ReasoningEffort
 		if strings.TrimSpace(effort) == "" && len(req.Reasoning) > 0 {
-			if enabled := ojson.GetBytes(req.Reasoning, "enabled"); enabled.Exists() {
-				if enabled.Type == ojson.False {
-					effort = string(kitreasoning.EffortNone)
-				} else if enabled.Type == ojson.True {
-					if value := ojson.GetBytes(req.Reasoning, "effort"); value.Type == ojson.String && strings.TrimSpace(value.String()) != "" {
-						effort = value.String()
-					} else if budget := ojson.GetBytes(req.Reasoning, "max_tokens"); budget.Exists() {
-						effort, _ = reasoningEffortFromBudgetValue(budget)
-					} else {
-						effort = string(kitreasoning.EffortHigh)
-					}
-				}
-			} else if value := ojson.GetBytes(req.Reasoning, "effort"); value.Type == ojson.String && strings.TrimSpace(value.String()) != "" {
+			value := ojson.GetBytes(req.Reasoning, "effort")
+			if value.Type == ojson.String {
 				effort = value.String()
-			} else if budget := ojson.GetBytes(req.Reasoning, "max_tokens"); budget.Exists() {
-				effort, _ = reasoningEffortFromBudgetValue(budget)
 			}
 		}
 	case *dto.OpenAIResponsesRequest:
@@ -604,31 +591,20 @@ func reasoningEffortFromRequest(request dto.Request) string {
 	case *dto.ClaudeRequest:
 		if req != nil {
 			effort = req.GetEfforts()
-			if strings.TrimSpace(effort) == "" && req.Thinking != nil {
-				switch {
-				case req.Thinking.Type == "disabled":
-					effort = string(kitreasoning.EffortNone)
-				case req.Thinking.BudgetTokens != nil:
-					effort = string(kitreasoning.EffortFromBudget(*req.Thinking.BudgetTokens))
-				case req.Thinking.Type == "enabled" || req.Thinking.Type == "adaptive":
-					effort = string(kitreasoning.ClaudeDefaultEffort(req.Model))
-				}
-			}
 		}
 	case *dto.GeminiChatRequest:
 		if req != nil && req.GenerationConfig.ThinkingConfig != nil {
 			config := req.GenerationConfig.ThinkingConfig
 			effort = config.ThinkingLevel
-			if strings.TrimSpace(effort) == "" && config.ThinkingBudget != nil {
+			if canonical, err := kitreasoning.ParseEffort(effort); err == nil {
+				effort = string(canonical)
+			}
+			if effort == "" && config.ThinkingBudget != nil {
 				effort = string(kitreasoning.EffortFromBudget(*config.ThinkingBudget))
 			}
 		}
 	}
-	effort = strings.TrimSpace(effort)
-	if canonical, err := kitreasoning.ParseEffort(effort); err == nil && canonical != "" {
-		effort = string(canonical)
-	}
-	return effort
+	return strings.TrimSpace(effort)
 }
 
 func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {

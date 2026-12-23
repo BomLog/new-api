@@ -36,7 +36,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
-  Brain,
   Copy,
   Check,
   Route,
@@ -91,8 +90,6 @@ import {
   getFirstResponseTimeTier,
   getResponseTimeTier,
   getTimingSegmentClass,
-  formatReasoningEffort,
-  getReasoningEffortBadgeClass,
   getReasoningEffortVariant,
   logTokenName,
   renderAuditContent,
@@ -715,9 +712,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const useChannel = other?.admin_info?.use_channel
   const channelChain =
     useChannel && useChannel.length > 0 ? useChannel.join(' → ') : undefined
-  const rawReasoningEffort = other?.reasoning_effort?.trim() ?? ''
-  const reasoningEffortLabel = formatReasoningEffort(rawReasoningEffort, t)
-  const reasoningEffortVariant = getReasoningEffortVariant(rawReasoningEffort)
+  const reasoningEffortVariant = getReasoningEffortVariant(
+    other?.reasoning_effort
+  )
 
   return (
     <Dialog
@@ -1226,30 +1223,17 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
 
-        {/* Thinking level */}
-        {rawReasoningEffort && (
+        {/* Reasoning effort */}
+        {other?.reasoning_effort && (
           <DetailRow
-            label={t('Thinking Level')}
+            label={t('Reasoning Effort')}
             value={
-              <span className='inline-flex items-center gap-1.5'>
-                <StatusBadge
-                  label={reasoningEffortLabel}
-                  icon={Brain}
-                  variant={reasoningEffortVariant}
-                  size='sm'
-                  copyable={false}
-                  className={cn(
-                    'h-5 rounded-md border px-1.5 text-xs',
-                    getReasoningEffortBadgeClass(rawReasoningEffort)
-                  )}
-                />
-                {reasoningEffortLabel.toLowerCase() !==
-                  rawReasoningEffort.toLowerCase() && (
-                  <span className='text-muted-foreground font-mono text-xs'>
-                    ({rawReasoningEffort})
-                  </span>
-                )}
-              </span>
+              <StatusBadge
+                label={other.reasoning_effort}
+                variant={reasoningEffortVariant}
+                size='sm'
+                copyable={false}
+              />
             }
           />
         )}

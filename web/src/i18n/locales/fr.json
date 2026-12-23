@@ -6971,7 +6971,6 @@
     "These plugins use this channel's connection settings.": "Ces plugins utilisent les paramètres de connexion de ce canal.",
     "These toggles affect whether certain request fields are passed through to the upstream provider.": "Ces bascules déterminent si certains champs de demande sont transmis au fournisseur en amont.",
     "These values come from the source index and are shown for review only. The gateway admits the plugin based on the metadata compiled from its source.": "Ces valeurs proviennent de l’index de la source et sont affichées à titre d’examen uniquement. La passerelle admet le plugin d’après les métadonnées compilées depuis son code.",
-    "Thinking Level": "Niveau de réflexion",
     "Thinking Suffix Adapter": "Adaptateur de suffixe thinking",
     "Thinking to Content": "Réflexion vers Contenu",
     "Thinking...": "Réflexion...",

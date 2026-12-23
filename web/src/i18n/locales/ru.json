@@ -6971,7 +6971,6 @@
     "These plugins use this channel's connection settings.": "Эти плагины используют настройки подключения этого канала.",
     "These toggles affect whether certain request fields are passed through to the upstream provider.": "Эти переключатели влияют на то, передаются ли определенные поля запроса вышестоящему поставщику.",
     "These values come from the source index and are shown for review only. The gateway admits the plugin based on the metadata compiled from its source.": "Эти значения взяты из индекса источника и показаны только для проверки. Шлюз допускает плагин по метаданным, скомпилированным из его кода.",
-    "Thinking Level": "Уровень мышления",
     "Thinking Suffix Adapter": "Адаптер суффикса thinking",
     "Thinking to Content": "Мышление в контент",
     "Thinking...": "Размышление...",

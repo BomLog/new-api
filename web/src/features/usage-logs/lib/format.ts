@@ -174,69 +174,22 @@ export function parseLogOther(other: string): LogOtherData | null {
   }
 }
 
-const REASONING_EFFORT_LABEL_KEYS: Record<string, string> = {
-  none: 'Off',
-  minimal: 'Minimal',
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'Extra high',
-  max: 'Max',
-}
-
-export function formatReasoningEffort(
-  effort: string | undefined,
-  t: (key: string) => string
-): string {
-  const trimmed = effort?.trim() ?? ''
-  if (!trimmed) return ''
-  const labelKey = REASONING_EFFORT_LABEL_KEYS[trimmed.toLowerCase()]
-  return labelKey ? t(labelKey) : trimmed
-}
-
 export function getReasoningEffortVariant(
   effort: string | undefined
 ): StatusBadgeProps['variant'] {
   switch (effort?.trim().toLowerCase()) {
     case 'max':
-      return 'danger'
     case 'xhigh':
-      return 'purple'
     case 'high':
       return 'orange'
     case 'medium':
-      return 'blue'
+      return 'yellow'
     case 'low':
-      return 'cyan'
     case 'minimal':
       return 'green'
     case 'none':
+    default:
       return 'grey'
-    default:
-      return effort?.trim() ? 'info' : 'grey'
-  }
-}
-
-export function getReasoningEffortBadgeClass(
-  effort: string | undefined
-): string {
-  switch (effort?.trim().toLowerCase()) {
-    case 'max':
-      return 'border-destructive/30 bg-destructive/10'
-    case 'xhigh':
-      return 'border-chart-4/30 bg-chart-4/10'
-    case 'high':
-      return 'border-warning/30 bg-warning/10'
-    case 'medium':
-      return 'border-chart-1/30 bg-chart-1/10'
-    case 'low':
-      return 'border-chart-2/30 bg-chart-2/10'
-    case 'minimal':
-      return 'border-success/30 bg-success/10'
-    case 'none':
-      return 'border-border/70 bg-muted/50'
-    default:
-      return 'border-info/30 bg-info/10'
   }
 }
 
