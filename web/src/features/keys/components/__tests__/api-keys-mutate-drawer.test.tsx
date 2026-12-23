@@ -57,7 +57,9 @@ function installApiFixtures(
   apiClient.get = async (url) => {
     switch (url) {
       case '/api/status':
-        return { data: { data: { default_use_auto_group: defaultUseAutoGroup } } }
+        return {
+          data: { data: { default_use_auto_group: defaultUseAutoGroup } },
+        }
       case '/api/user/models':
         return { data: { success: true, data: [] } }
       case '/api/user/self/groups':
@@ -298,9 +300,7 @@ describe('API keys mutate drawer Auto group integration', () => {
     expect(defaultChannel).toHaveTextContent('Recommended')
     fireEvent.click(defaultChannel)
     expect(document.querySelector('button[aria-label="Remove vip"]')).toBe(null)
-    fireEvent.click(
-      await screen.findByRole('button', { name: /auto/i })
-    )
+    fireEvent.click(await screen.findByRole('button', { name: /auto/i }))
 
     expect(
       document.querySelector('button[aria-label="Remove vip"]')
@@ -488,8 +488,108 @@ describe('API keys commercial modal quota and post-create success view', () => {
     expect(
       await screen.findByRole('button', { name: 'Reveal & Copy Key' })
     ).toBeVisible()
+    expect(screen.getByRole('button', { name: 'CC Switch' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Magpie' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'AstrLink' })).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Copy Connection Info' })
+    ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Done' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Create another' })).toBeVisible()
+  })
+
+  test('resolves the newly created key once and opens CC Switch, Magpie, and AstrLink from the ready view', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    let keyRevealCalls = 0
+    installApiFixtures(createdPayloads)
+    const baseGet = apiClient.get
+    const basePost = apiClient.post
+    apiClient.get = async (url) => {
+      if (url === '/api/token/?p=1&size=10') {
+        return {
+          data: {
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 42,
+                  name: 'quick-import-app',
+                  key: '',
+                  status: 1,
+                  remain_quota: 0,
+                  used_quota: 0,
+                  unlimited_quota: true,
+                  expired_time: -1,
+                  created_time: 1,
+                  accessed_time: 0,
+                  group: 'auto',
+                  auto_groups: [],
+                  cross_group_retry: true,
+                  model_limits_enabled: false,
+                  model_limits: '',
+                  allow_ips: '',
+                  allow_user_quota_query: true,
+                },
+              ],
+            },
+          },
+        }
+      }
+      if (url.startsWith('/api/user/models')) {
+        return { data: { success: true, data: ['claude-sonnet-4-6'] } }
+      }
+      return baseGet(url)
+    }
+    apiClient.post = async (url, data) => {
+      if (url === '/api/token/42/key') {
+        keyRevealCalls++
+        return { data: { success: true, data: { key: 'ready-secret-42' } } }
+      }
+      return basePost(url, data)
+    }
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    try {
+      await renderCreateDrawer()
+      changeInput(getControlByLabel('Name'), 'quick-import-app')
+      fireEvent.click(findButton('Save changes', true))
+      await waitFor(() => expect(createdPayloads).toHaveLength(1))
+
+      fireEvent.click(await screen.findByRole('button', { name: 'CC Switch' }))
+      expect(await screen.findByText('Import to CC Switch')).toBeVisible()
+      expect(keyRevealCalls).toBe(1)
+
+      const closeButton = screen
+        .getAllByRole('button', { name: 'Cancel' })
+        .at(-1)
+      expect(closeButton).toBeTruthy()
+      if (closeButton) fireEvent.click(closeButton)
+      await waitFor(() =>
+        expect(
+          screen.queryByText('Import to CC Switch')
+        ).not.toBeInTheDocument()
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Magpie' }))
+      expect(await screen.findByText('Import to Magpie')).toBeVisible()
+      expect(keyRevealCalls).toBe(1)
+
+      const magpieCancelButton = screen
+        .getAllByRole('button', { name: 'Cancel' })
+        .at(-1)
+      expect(magpieCancelButton).toBeTruthy()
+      if (magpieCancelButton) fireEvent.click(magpieCancelButton)
+      await waitFor(() =>
+        expect(screen.queryByText('Import to Magpie')).not.toBeInTheDocument()
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'AstrLink' }))
+      await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1))
+      expect(openSpy.mock.calls[0]?.[0]).toContain('astrlink')
+      expect(keyRevealCalls).toBe(1)
+    } finally {
+      openSpy.mockRestore()
+    }
   })
 
   test('defaults to an available group instead of empty when default_use_auto_group is off', async () => {
