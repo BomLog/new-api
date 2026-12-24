@@ -67,7 +67,7 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			common.SysLog(err.Error())
 			sr.Error(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(openai.HasOpenAIStreamOutput))
 
 	hasStreamOutput := responseTextBuilder.Len() > 0 || toolCount > 0 || usage.CompletionTokens > 0
 	upstreamStreamFailed := info != nil && info.StreamStatus != nil && info.StreamStatus.UpstreamFailed()

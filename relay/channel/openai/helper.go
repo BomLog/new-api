@@ -29,6 +29,7 @@ type openAIStreamOutputProbe struct {
 			ReasoningContent json.RawMessage `json:"reasoning_content"`
 			Reasoning        json.RawMessage `json:"reasoning"`
 			ReasoningDetails json.RawMessage `json:"reasoning_details"`
+			Thinking         json.RawMessage `json:"thinking"`
 			Refusal          json.RawMessage `json:"refusal"`
 			ToolCalls        json.RawMessage `json:"tool_calls"`
 			FunctionCall     json.RawMessage `json:"function_call"`
@@ -37,6 +38,52 @@ type openAIStreamOutputProbe struct {
 			Images           json.RawMessage `json:"images"`
 		} `json:"delta"`
 	} `json:"choices"`
+}
+
+type responsesStreamOutputItemProbe struct {
+	Type             string          `json:"type"`
+	Name             string          `json:"name"`
+	Result           string          `json:"result"`
+	EncryptedContent string          `json:"encrypted_content"`
+	Arguments        json.RawMessage `json:"arguments"`
+	Input            json.RawMessage `json:"input"`
+	Output           json.RawMessage `json:"output"`
+	Code             json.RawMessage `json:"code"`
+	Content          []struct {
+		Text        json.RawMessage `json:"text"`
+		Refusal     json.RawMessage `json:"refusal"`
+		Audio       json.RawMessage `json:"audio"`
+		Transcript  json.RawMessage `json:"transcript"`
+		Annotations json.RawMessage `json:"annotations"`
+	} `json:"content"`
+	Summary []struct {
+		Text json.RawMessage `json:"text"`
+	} `json:"summary"`
+}
+
+type responsesStreamOutputProbe struct {
+	Type            string          `json:"type"`
+	Delta           json.RawMessage `json:"delta"`
+	Text            json.RawMessage `json:"text"`
+	Refusal         json.RawMessage `json:"refusal"`
+	Arguments       json.RawMessage `json:"arguments"`
+	Input           json.RawMessage `json:"input"`
+	Code            json.RawMessage `json:"code"`
+	Audio           json.RawMessage `json:"audio"`
+	Transcript      json.RawMessage `json:"transcript"`
+	Annotation      json.RawMessage `json:"annotation"`
+	PartialImageB64 json.RawMessage `json:"partial_image_b64"`
+	Part            *struct {
+		Text        json.RawMessage `json:"text"`
+		Refusal     json.RawMessage `json:"refusal"`
+		Audio       json.RawMessage `json:"audio"`
+		Transcript  json.RawMessage `json:"transcript"`
+		Annotations json.RawMessage `json:"annotations"`
+	} `json:"part"`
+	Item     *responsesStreamOutputItemProbe `json:"item"`
+	Response *struct {
+		Output []responsesStreamOutputItemProbe `json:"output"`
+	} `json:"response"`
 }
 
 func hasNonEmptyJSONValue(raw json.RawMessage) bool {
@@ -50,10 +97,62 @@ func hasNonEmptyJSONValue(raw json.RawMessage) bool {
 	return true
 }
 
-// hasOpenAIStreamOutput reports whether an OpenAI Chat Completions or
+func responsesOutputItemHasOutput(item *responsesStreamOutputItemProbe) bool {
+	if item == nil {
+		return false
+	}
+	switch item.Type {
+	case "message":
+		for i := range item.Content {
+			c := &item.Content[i]
+			if hasNonEmptyJSONValue(c.Text) ||
+				hasNonEmptyJSONValue(c.Refusal) ||
+				hasNonEmptyJSONValue(c.Audio) ||
+				hasNonEmptyJSONValue(c.Transcript) ||
+				hasNonEmptyJSONValue(c.Annotations) {
+				return true
+			}
+		}
+		return false
+	case "reasoning":
+		if item.EncryptedContent != "" {
+			return true
+		}
+		for i := range item.Summary {
+			if hasNonEmptyJSONValue(item.Summary[i].Text) {
+				return true
+			}
+		}
+		for i := range item.Content {
+			if hasNonEmptyJSONValue(item.Content[i].Text) {
+				return true
+			}
+		}
+		return false
+	case dto.ResponsesOutputTypeImageGenerationCall:
+		return item.Result != ""
+	case dto.BuildInCallFunctionCall, "custom_tool_call", "mcp_call":
+		return item.Name != "" ||
+			hasNonEmptyJSONValue(item.Arguments) ||
+			hasNonEmptyJSONValue(item.Input) ||
+			hasNonEmptyJSONValue(item.Output)
+	case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall, "code_interpreter_call", "computer_call":
+		return true
+	default:
+		for i := range item.Content {
+			c := &item.Content[i]
+			if hasNonEmptyJSONValue(c.Text) || hasNonEmptyJSONValue(c.Refusal) || hasNonEmptyJSONValue(c.Audio) {
+				return true
+			}
+		}
+		return hasNonEmptyJSONValue(item.Output) || hasNonEmptyJSONValue(item.Code)
+	}
+}
+
+// HasOpenAIStreamOutput reports whether an OpenAI Chat Completions or
 // Completions SSE data payload carries generated output rather than role-only,
 // empty-content, keepalive, or usage-only metadata.
-func hasOpenAIStreamOutput(data string) bool {
+func HasOpenAIStreamOutput(data string) bool {
 	var chunk openAIStreamOutputProbe
 	if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
 		return false
@@ -64,6 +163,7 @@ func hasOpenAIStreamOutput(data string) bool {
 			hasNonEmptyJSONValue(choice.Delta.ReasoningContent) ||
 			hasNonEmptyJSONValue(choice.Delta.Reasoning) ||
 			hasNonEmptyJSONValue(choice.Delta.ReasoningDetails) ||
+			hasNonEmptyJSONValue(choice.Delta.Thinking) ||
 			hasNonEmptyJSONValue(choice.Delta.Refusal) ||
 			hasNonEmptyJSONValue(choice.Delta.ToolCalls) ||
 			hasNonEmptyJSONValue(choice.Delta.FunctionCall) ||
@@ -74,6 +174,64 @@ func hasOpenAIStreamOutput(data string) bool {
 		}
 	}
 	return false
+}
+
+// HasResponsesStreamOutput reports whether an OpenAI Responses (SSE, WebSocket,
+// or Realtime) event carries generated output rather than lifecycle, handshake,
+// empty item/part scaffolding, or error metadata.
+func HasResponsesStreamOutput(data string) bool {
+	var probe responsesStreamOutputProbe
+	if err := common.UnmarshalJsonStr(data, &probe); err != nil {
+		return false
+	}
+	switch probe.Type {
+	case "", "error", "response.error", "response.failed",
+		"response.created", "response.queued", "response.in_progress",
+		"response.cancelled", "response.canceled":
+		return false
+	case "response.output_text.annotation.added":
+		return hasNonEmptyJSONValue(probe.Annotation)
+	case "response.image_generation_call.partial_image":
+		return hasNonEmptyJSONValue(probe.PartialImageB64)
+	case "response.content_part.added", "response.content_part.done",
+		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
+		return probe.Part != nil && (hasNonEmptyJSONValue(probe.Part.Text) ||
+			hasNonEmptyJSONValue(probe.Part.Refusal) ||
+			hasNonEmptyJSONValue(probe.Part.Audio) ||
+			hasNonEmptyJSONValue(probe.Part.Transcript) ||
+			hasNonEmptyJSONValue(probe.Part.Annotations))
+	case "response.output_text.done", "response.reasoning_text.done", "response.reasoning_summary_text.done":
+		return hasNonEmptyJSONValue(probe.Text)
+	case "response.refusal.done":
+		return hasNonEmptyJSONValue(probe.Refusal)
+	case "response.function_call_arguments.done", "response.mcp_call_arguments.done":
+		return hasNonEmptyJSONValue(probe.Arguments)
+	case "response.custom_tool_call_input.done":
+		return hasNonEmptyJSONValue(probe.Input)
+	case "response.code_interpreter_call_code.done":
+		return hasNonEmptyJSONValue(probe.Code)
+	case "response.audio.done":
+		return hasNonEmptyJSONValue(probe.Audio)
+	case "response.audio.transcript.done":
+		return hasNonEmptyJSONValue(probe.Transcript)
+	case dto.ResponsesOutputTypeItemAdded, dto.ResponsesOutputTypeItemDone:
+		return responsesOutputItemHasOutput(probe.Item)
+	case "response.completed", "response.done", "response.incomplete":
+		if probe.Response == nil {
+			return false
+		}
+		for i := range probe.Response.Output {
+			if responsesOutputItemHasOutput(&probe.Response.Output[i]) {
+				return true
+			}
+		}
+		return false
+	default:
+		if strings.HasSuffix(probe.Type, ".delta") {
+			return hasNonEmptyJSONValue(probe.Delta)
+		}
+		return false
+	}
 }
 
 // 辅助函数

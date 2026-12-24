@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -1028,4 +1029,143 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 			assert.Equal(t, tt.want, counts)
 		})
 	}
+}
+
+func TestHasGeminiStreamOutput(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		data string
+		want bool
+	}{
+		{
+			name: "usage metadata only without candidates",
+			data: `{"usageMetadata":{"promptTokenCount":100,"totalTokenCount":100}}`,
+			want: false,
+		},
+		{
+			name: "promptFeedback block without candidates",
+			data: `{"promptFeedback":{"blockReason":"SAFETY"}}`,
+			want: false,
+		},
+		{
+			name: "candidate with empty parts",
+			data: `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}]}`,
+			want: false,
+		},
+		{
+			name: "empty text part with thoughtSignature",
+			data: `{"candidates":[{"content":{"role":"model","parts":[{"text":"","thoughtSignature":"sig=="}]}}]}`,
+			want: false,
+		},
+		{
+			name: "non-json payload",
+			data: `not-json`,
+			want: false,
+		},
+		{
+			name: "text part",
+			data: `{"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}]}`,
+			want: true,
+		},
+		{
+			name: "thought text part",
+			data: `{"candidates":[{"content":{"role":"model","parts":[{"text":"Reasoning","thought":true}]}}]}`,
+			want: true,
+		},
+		{
+			name: "functionCall part",
+			data: `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{}}}]}}]}`,
+			want: true,
+		},
+		{
+			name: "inlineData image part",
+			data: `{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}}]}`,
+			want: true,
+		},
+		{
+			name: "fileData part",
+			data: `{"candidates":[{"content":{"role":"model","parts":[{"fileData":{"mimeType":"audio/wav","fileUri":"https://example.com/a.wav"}}]}}]}`,
+			want: true,
+		},
+		{
+			name: "executableCode part",
+			data: `{"candidates":[{"content":{"role":"model","parts":[{"executableCode":{"language":"PYTHON","code":"print(1)"}}]}}]}`,
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, hasGeminiStreamOutput(tt.data))
+		})
+	}
+}
+
+func TestGeminiStreamHandler_FirstResponseTimeSkipsEmptyMetadataChunks(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	t.Run("records first response on first non-empty part", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		beforeOutputCh := make(chan time.Time, 1)
+		go func() {
+			defer pw.Close()
+			_, _ = fmt.Fprint(pw, "data: {\"usageMetadata\":{\"promptTokenCount\":50,\"totalTokenCount\":50}}\n\n")
+			_, _ = fmt.Fprint(pw, "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"\"}]}}]}\n\n")
+			time.Sleep(40 * time.Millisecond)
+			beforeOutputCh <- time.Now()
+			_, _ = fmt.Fprint(pw, "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Thinking\",\"thought\":true}]}}]}\n\n")
+			_, _ = fmt.Fprint(pw, "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello\"}],\"finishReason\":\"STOP\"}}],\"usageMetadata\":{\"promptTokenCount\":50,\"candidatesTokenCount\":5,\"totalTokenCount\":55}}\n\n")
+			_, _ = fmt.Fprint(pw, "data: [DONE]\n\n")
+		}()
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:streamGenerateContent", nil)
+
+		info, err := relaycommon.GenRelayInfo(c, types.RelayFormatGemini, &dto.GeminiChatRequest{}, nil)
+		require.NoError(t, err)
+		info.IsStream = true
+		info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-flash"}
+		info.DisablePing = true
+
+		usage, apiErr := geminiStreamHandler(c, info, &http.Response{Body: pr}, func(string, *dto.GeminiChatResponse) bool {
+			return true
+		})
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		beforeOutput := <-beforeOutputCh
+		assert.True(t, info.HasSendResponse())
+		assert.False(t, info.FirstResponseTime.Before(beforeOutput), "first response time must wait for first non-empty Gemini part")
+	})
+
+	t.Run("zero output metadata stream does not record first response", func(t *testing.T) {
+		body := strings.Join([]string{
+			`data: {"usageMetadata":{"promptTokenCount":50,"totalTokenCount":50}}`,
+			`data: {"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"SAFETY"}]}`,
+			`data: [DONE]`,
+			``,
+		}, "\n\n")
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:streamGenerateContent", nil)
+
+		info, err := relaycommon.GenRelayInfo(c, types.RelayFormatGemini, &dto.GeminiChatRequest{}, nil)
+		require.NoError(t, err)
+		info.IsStream = true
+		info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-flash"}
+		info.DisablePing = true
+
+		_, apiErr := geminiStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))}, func(string, *dto.GeminiChatResponse) bool {
+			return true
+		})
+		require.Nil(t, apiErr)
+		assert.False(t, info.HasSendResponse())
+	})
 }

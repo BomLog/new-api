@@ -24,6 +24,7 @@ import (
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
+	relayopenai "github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
@@ -462,7 +463,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
 			}
-			info.SetFirstResponseTime()
 			var event struct {
 				dto.ResponsesStreamResponse
 				StreamID string `json:"stream_id"`
@@ -543,6 +543,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					if event.Response != nil && event.Response.ID != "" {
 						responseID = event.Response.ID
 					}
+				}
+				if info.IsFirstResponsePending() && relayopenai.HasResponsesStreamOutput(string(incoming.body)) {
+					info.SetFirstResponseTime()
 				}
 				accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 			}

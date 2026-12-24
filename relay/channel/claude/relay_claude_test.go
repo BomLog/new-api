@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -711,5 +712,180 @@ func TestClaudeThinkingTokensMapToOpenAIReasoningTokens(t *testing.T) {
 			})
 			assert.Equal(t, tc.want, usage.CompletionTokenDetails.ReasoningTokens)
 		}
+	})
+}
+
+func TestHasClaudeStreamOutput(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		data string
+		want bool
+	}{
+		{
+			name: "message_start handshake",
+			data: `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-5","usage":{"input_tokens":100,"output_tokens":1}}}`,
+			want: false,
+		},
+		{
+			name: "ping keepalive",
+			data: `{"type":"ping"}`,
+			want: false,
+		},
+		{
+			name: "empty text content_block_start",
+			data: `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			want: false,
+		},
+		{
+			name: "empty thinking content_block_start",
+			data: `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			want: false,
+		},
+		{
+			name: "empty text_delta",
+			data: `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}`,
+			want: false,
+		},
+		{
+			name: "signature_delta only",
+			data: `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqoB"}}`,
+			want: false,
+		},
+		{
+			name: "content_block_stop",
+			data: `{"type":"content_block_stop","index":0}`,
+			want: false,
+		},
+		{
+			name: "message_delta usage only",
+			data: `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":25}}`,
+			want: false,
+		},
+		{
+			name: "message_stop",
+			data: `{"type":"message_stop"}`,
+			want: false,
+		},
+		{
+			name: "error event",
+			data: `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
+			want: false,
+		},
+		{
+			name: "non-json payload",
+			data: `not-json`,
+			want: false,
+		},
+		{
+			name: "text_delta token",
+			data: `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}`,
+			want: true,
+		},
+		{
+			name: "thinking_delta token",
+			data: `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me think"}}`,
+			want: true,
+		},
+		{
+			name: "input_json_delta token",
+			data: `{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"q\":"}}`,
+			want: true,
+		},
+		{
+			name: "citations_delta",
+			data: `{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{"type":"char_location","cited_text":"foo"}}}`,
+			want: true,
+		},
+		{
+			name: "non-empty text content_block_start",
+			data: `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Hi"}}`,
+			want: true,
+		},
+		{
+			name: "tool_use content_block_start",
+			data: `{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"get_time","input":{}}}`,
+			want: true,
+		},
+		{
+			name: "redacted_thinking content_block_start",
+			data: `{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"ErUB"}}`,
+			want: true,
+		},
+		{
+			name: "legacy completion chunk",
+			data: `{"type":"completion","completion":"Hello"}`,
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, HasClaudeStreamOutput(tt.data))
+		})
+	}
+}
+
+func TestClaudeStreamHandler_FirstResponseTimeSkipsHandshakeFrames(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	t.Run("records first response on first real output delta", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		beforeOutputCh := make(chan time.Time, 1)
+		go func() {
+			defer pw.Close()
+			_, _ = fmt.Fprint(pw, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":100,\"output_tokens\":1}}}\n\n")
+			_, _ = fmt.Fprint(pw, "data: {\"type\":\"ping\"}\n\n")
+			_, _ = fmt.Fprint(pw, "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n")
+			time.Sleep(40 * time.Millisecond)
+			beforeOutputCh <- time.Now()
+			_, _ = fmt.Fprint(pw, "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Step 1\"}}\n\n")
+			_, _ = fmt.Fprint(pw, "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			_, _ = fmt.Fprint(pw, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":12}}\n\n")
+			_, _ = fmt.Fprint(pw, "data: {\"type\":\"message_stop\"}\n\n")
+		}()
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		info, err := relaycommon.GenRelayInfo(c, types.RelayFormatClaude, &dto.ClaudeRequest{Model: "claude-sonnet-4-5", Stream: commonPointer(true)}, nil)
+		require.NoError(t, err)
+		info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-5"}
+		info.DisablePing = true
+
+		usage, apiErr := ClaudeStreamHandler(c, &http.Response{Body: pr}, info)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		beforeOutput := <-beforeOutputCh
+		assert.True(t, info.HasSendResponse())
+		assert.False(t, info.FirstResponseTime.Before(beforeOutput), "first response time must skip message_start, ping, and empty content_block_start")
+	})
+
+	t.Run("zero output stream does not record first response", func(t *testing.T) {
+		body := strings.Join([]string{
+			`data: {"type":"message_start","message":{"id":"msg_2","model":"claude-sonnet-4-5","usage":{"input_tokens":100,"output_tokens":0}}}`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":0}}`,
+			`data: {"type":"message_stop"}`,
+			``,
+		}, "\n\n")
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		info, err := relaycommon.GenRelayInfo(c, types.RelayFormatClaude, &dto.ClaudeRequest{Model: "claude-sonnet-4-5", Stream: commonPointer(true)}, nil)
+		require.NoError(t, err)
+		info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4-5"}
+		info.DisablePing = true
+
+		_, apiErr := ClaudeStreamHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(body))}, info)
+		require.Nil(t, apiErr)
+		assert.False(t, info.HasSendResponse())
 	})
 }

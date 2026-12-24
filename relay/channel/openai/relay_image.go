@@ -166,7 +166,7 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 		if err := writeOpenaiImageStreamChunk(c, raw); err != nil {
 			sr.Stop(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(hasOpenAIImageStreamOutput))
 
 	// StreamScannerHandler consumes the upstream [DONE]; re-emit it so the
 	// client still receives a terminal data: [DONE].
@@ -190,6 +190,26 @@ func OpenaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 		}
 	}
 	return usage, nil
+}
+
+// hasOpenAIImageStreamOutput reports whether an image SSE data payload carries
+// partial or completed image data rather than error or metadata-only frames.
+func hasOpenAIImageStreamOutput(data string) bool {
+	raw := common.StringToByteSlice(data)
+	if isOpenAIImageStreamErrorEvent(raw) {
+		return false
+	}
+	var payload struct {
+		B64JSON json.RawMessage `json:"b64_json"`
+		URL     json.RawMessage `json:"url"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := common.Unmarshal(raw, &payload); err != nil {
+		return false
+	}
+	return hasNonEmptyJSONValue(payload.B64JSON) ||
+		hasNonEmptyJSONValue(payload.URL) ||
+		hasNonEmptyJSONValue(payload.Data)
 }
 
 // writeOpenaiImageStreamChunk rebuilds the SSE frame for an image stream chunk:

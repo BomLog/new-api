@@ -223,6 +223,20 @@ func streamResponseDify2OpenAI(difyResponse DifyChunkChatCompletionResponse) *dt
 	return &response
 }
 
+func hasDifyStreamOutput(data string) bool {
+	var resp DifyChunkChatCompletionResponse
+	if err := common.UnmarshalJsonStr(data, &resp); err != nil {
+		return false
+	}
+	if resp.Event == "message" || resp.Event == "agent_message" {
+		return resp.Answer != ""
+	}
+	if constant.DifyDebug && (strings.HasPrefix(resp.Event, "workflow_") || strings.HasPrefix(resp.Event, "node_")) {
+		return true
+	}
+	return false
+}
+
 func difyStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	var responseText string
 	usage := &dto.Usage{}
@@ -254,7 +268,7 @@ func difyStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			common.SysLog(err.Error())
 			sr.Error(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(hasDifyStreamOutput))
 	helper.Done(c)
 	hasStreamOutput := responseText != "" || nodeToken > 0 || usage.CompletionTokens > 0
 	upstreamStreamFailed := info != nil && info.StreamStatus != nil && info.StreamStatus.UpstreamFailed()

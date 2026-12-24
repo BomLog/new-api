@@ -298,8 +298,11 @@ streamLoop:
 
 			switch v := event.(type) {
 			case *bedrockruntimeTypes.ResponseStreamMemberChunk:
-				info.SetFirstResponseTime()
-				streamErr = output.HandleData(c, info, string(v.Value.Bytes))
+				chunkData := string(v.Value.Bytes)
+				if info.IsFirstResponsePending() && claude.HasClaudeStreamOutput(chunkData) {
+					info.SetFirstResponseTime()
+				}
+				streamErr = output.HandleData(c, info, chunkData)
 			case *bedrockruntimeTypes.UnknownUnionMember:
 				fmt.Println(common.LogText("unknown tag: %v", v.Tag))
 				streamErr = types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest)

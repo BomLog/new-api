@@ -84,7 +84,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		if writeErr = stream.sendResponsesResults(c, results); writeErr != nil {
 			sr.Stop(writeErr)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(HasClaudeStreamOutput))
 	info.StreamStatus.RequireTerminal()
 	if stream.hasOutput || upstreamErr == nil && writeErr == nil {
 		completeClaudeStreamUsage(c, info, stream.ClaudeResponseInfo)

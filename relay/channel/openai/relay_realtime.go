@@ -169,7 +169,9 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					close(targetClosed)
 					return
 				}
-				info.SetFirstResponseTime()
+				if info.IsFirstResponsePending() && HasResponsesStreamOutput(string(message)) {
+					info.SetFirstResponseTime()
+				}
 				realtimeEvent := &dto.RealtimeEvent{}
 				err = common.Unmarshal(message, realtimeEvent)
 				if err != nil {

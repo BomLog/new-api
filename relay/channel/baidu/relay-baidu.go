@@ -114,6 +114,14 @@ func embeddingResponseBaidu2OpenAI(response *BaiduEmbeddingResponse) *dto.OpenAI
 	return &openAIEmbeddingResponse
 }
 
+func hasBaiduStreamOutput(data string) bool {
+	var resp BaiduChatStreamResponse
+	if err := common.UnmarshalJsonStr(data, &resp); err != nil {
+		return false
+	}
+	return resp.ErrorCode == 0 && resp.Result != ""
+}
+
 func baiduStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, *dto.Usage) {
 	usage := &dto.Usage{}
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -133,7 +141,7 @@ func baiduStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 			common.SysLog(common.LogText("error sending stream response: %s", err.Error()))
 			sr.Error(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(hasBaiduStreamOutput))
 	service.CloseResponseBodyGracefully(resp)
 	return nil, usage
 }

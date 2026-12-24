@@ -338,6 +338,26 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 	return nil
 }
 
+func hasGeminiStreamOutput(data string) bool {
+	var response dto.GeminiChatResponse
+	if err := common.UnmarshalJsonStr(data, &response); err != nil {
+		return false
+	}
+	for _, candidate := range response.Candidates {
+		for _, part := range candidate.Content.Parts {
+			if part.Text != "" ||
+				part.FunctionCall != nil ||
+				(part.InlineData != nil && (part.InlineData.Data != "" || part.InlineData.MimeType != "")) ||
+				(part.FileData != nil && part.FileData.FileUri != "") ||
+				part.ExecutableCode != nil ||
+				part.CodeExecutionResult != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	var usage = &dto.Usage{}
 	var inlineOutput geminiInlineOutput
@@ -399,7 +419,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			streamErr = errors.New("Gemini stream callback stopped")
 			sr.Stop(streamErr)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(hasGeminiStreamOutput))
 	info.StreamStatus.RequireTerminal()
 
 	inlineTokens, _ := inlineOutput.estimate()

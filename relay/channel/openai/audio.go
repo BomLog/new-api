@@ -2,6 +2,7 @@ package openai
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"math"
 	"net/http"
@@ -16,6 +17,22 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
+
+func hasOpenAIAudioStreamOutput(data string) bool {
+	var payload struct {
+		Type  string          `json:"type"`
+		Audio json.RawMessage `json:"audio"`
+		Delta json.RawMessage `json:"delta"`
+		Error json.RawMessage `json:"error"`
+	}
+	if err := common.UnmarshalJsonStr(data, &payload); err != nil {
+		return false
+	}
+	if payload.Type == "error" || hasNonEmptyJSONValue(payload.Error) {
+		return false
+	}
+	return hasNonEmptyJSONValue(payload.Audio) || hasNonEmptyJSONValue(payload.Delta)
+}
 
 func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) *dto.Usage {
 	// the status code has been judged before, if there is a body reading failure,
@@ -52,7 +69,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 			if err := helper.StringData(c, data); err != nil {
 				sr.Error(err)
 			}
-		})
+		}, helper.WithFirstResponsePredicate(hasOpenAIAudioStreamOutput))
 	} else {
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		// 读取响应体到缓冲区

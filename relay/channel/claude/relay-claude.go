@@ -1,7 +1,9 @@
 package claude
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -472,6 +474,66 @@ func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, clau
 	relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
 }
 
+func hasNonEmptyClaudeJSON(raw json.RawMessage) bool {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) || bytes.Equal(b, []byte(`""`)) {
+		return false
+	}
+	if len(b) >= 2 && ((b[0] == '[' && b[len(b)-1] == ']') || (b[0] == '{' && b[len(b)-1] == '}')) {
+		return len(bytes.TrimSpace(b[1:len(b)-1])) > 0
+	}
+	return true
+}
+
+// HasClaudeStreamOutput reports whether a Claude Messages or legacy Completions
+// SSE/Bedrock chunk carries generated output rather than handshake, ping,
+// empty block scaffolding, usage-only, or error metadata.
+func HasClaudeStreamOutput(data string) bool {
+	var event dto.ClaudeResponse
+	if err := common.UnmarshalJsonStr(data, &event); err != nil {
+		return false
+	}
+	if event.Type == "error" || event.Error != nil {
+		return false
+	}
+	if event.Completion != "" {
+		return true
+	}
+	switch event.Type {
+	case "content_block_start":
+		block := event.ContentBlock
+		if block == nil {
+			return false
+		}
+		switch block.Type {
+		case "text":
+			return block.GetText() != ""
+		case "thinking":
+			return block.Thinking != nil && *block.Thinking != ""
+		case "redacted_thinking":
+			return block.Data != ""
+		case "tool_use", "server_tool_use", "mcp_tool_use",
+			"web_search_tool_result", "web_fetch_tool_result", "code_execution_tool_result", "mcp_tool_result":
+			return true
+		}
+	case "content_block_delta":
+		delta := event.Delta
+		if delta == nil {
+			return false
+		}
+		if (delta.Text != nil && *delta.Text != "") ||
+			(delta.Thinking != nil && *delta.Thinking != "") ||
+			(delta.PartialJson != nil && *delta.PartialJson != "") ||
+			delta.Data != "" {
+			return true
+		}
+		return hasNonEmptyClaudeJSON(delta.Citation) || hasNonEmptyClaudeJSON(delta.Citations)
+	case "message":
+		return claudeResponseHasOutput(&event)
+	}
+	return false
+}
+
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
 	stream := NewStream(c, info)
 	var err *types.NewAPIError
@@ -480,7 +542,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		if err != nil {
 			sr.Stop(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(HasClaudeStreamOutput))
 	info.StreamStatus.RequireTerminal()
 	return stream.Finish(c, info, err)
 }
