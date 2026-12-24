@@ -37,7 +37,10 @@ describe('CacheHitRateCell', () => {
       <CacheHitRateCell promptTokens={10000} other={{ cache_tokens: 8000 }} />
     )
 
-    expect(screen.getByText('80%')).toBeVisible()
+    const percent = screen.getByText('80%')
+    expect(percent).toBeVisible()
+    expect(percent).not.toHaveClass('z-10')
+    expect(percent.parentElement).toHaveClass('isolate')
     const fill = document.querySelector('[data-slot="cache-hit-rate-fill"]')
     expect(fill).not.toBeNull()
     expect(fill).toHaveStyle({ width: '80%' })

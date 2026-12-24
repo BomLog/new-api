@@ -58,7 +58,7 @@ export function CacheHitRateCell(props: CacheHitRateCellProps) {
       >
         <span className='text-muted-foreground'>{t('Cache Hit Rate')}</span>
         {hasHit ? (
-          <span className='bg-muted/50 relative inline-flex h-5 min-w-11 items-center justify-center overflow-hidden rounded px-1.5 font-mono text-[11px] font-medium tabular-nums'>
+          <span className='bg-muted/50 relative isolate inline-flex h-5 min-w-11 items-center justify-center overflow-hidden rounded px-1.5 font-mono text-[11px] font-medium tabular-nums'>
             <span
               data-slot='cache-hit-rate-fill'
               aria-hidden='true'
@@ -70,7 +70,7 @@ export function CacheHitRateCell(props: CacheHitRateCellProps) {
             />
             <span
               className={cn(
-                'relative z-10',
+                'relative',
                 getCacheHitRateTextClass(effectiveTone)
               )}
             >
@@ -111,7 +111,7 @@ export function CacheHitRateCell(props: CacheHitRateCellProps) {
           }
         >
           {hasHit ? (
-            <span className='bg-muted/50 relative inline-flex h-6 w-[64px] items-center justify-center overflow-hidden rounded-md'>
+            <span className='bg-muted/50 relative isolate inline-flex h-6 w-[64px] items-center justify-center overflow-hidden rounded-md'>
               <span
                 data-slot='cache-hit-rate-fill'
                 aria-hidden='true'
@@ -123,7 +123,7 @@ export function CacheHitRateCell(props: CacheHitRateCellProps) {
               />
               <span
                 className={cn(
-                  'relative z-10 font-mono text-xs tabular-nums',
+                  'relative font-mono text-xs tabular-nums',
                   getCacheHitRateTextClass(effectiveTone)
                 )}
               >
