@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -211,6 +212,8 @@ func VerifyConfiguredWaffoPancakeWebhook(payload string, signatureHeader string,
 	}, nil
 }
 
+var ErrWaffoPancakeOrderLookup = errors.New("waffo pancake order lookup failed")
+
 func validateWaffoPancakeWebhookAmount(data WaffoPancakeWebhookData, expectedMoney float64) (decimal.Decimal, error) {
 	if !strings.EqualFold(strings.TrimSpace(data.Currency), "USD") {
 		return decimal.Zero, fmt.Errorf("unexpected currency %q", data.Currency)
@@ -243,7 +246,10 @@ func ResolveWaffoPancakeTradeNo(event *WaffoPancakeWebhookEvent) (string, decima
 	if tradeNo == "" {
 		return "", decimal.Zero, fmt.Errorf("missing webhook orderMerchantExternalId")
 	}
-	topUp := model.GetTopUpByTradeNo(tradeNo)
+	topUp, err := model.FindTopUpByTradeNo(tradeNo)
+	if err != nil {
+		return "", decimal.Zero, fmt.Errorf("%w: %w", ErrWaffoPancakeOrderLookup, err)
+	}
 	if topUp == nil || topUp.PaymentProvider != model.PaymentProviderWaffoPancake {
 		return "", decimal.Zero, fmt.Errorf("waffo pancake order not found for tradeNo=%s", tradeNo)
 	}
@@ -274,7 +280,10 @@ func ResolveWaffoPancakeSubscriptionTradeNo(event *WaffoPancakeWebhookEvent) (st
 	if tradeNo == "" {
 		return "", decimal.Zero, fmt.Errorf("missing webhook orderMerchantExternalId")
 	}
-	order := model.GetSubscriptionOrderByTradeNo(tradeNo)
+	order, err := model.FindSubscriptionOrderByTradeNo(tradeNo)
+	if err != nil {
+		return "", decimal.Zero, fmt.Errorf("%w: %w", ErrWaffoPancakeOrderLookup, err)
+	}
 	if order == nil || order.PaymentProvider != model.PaymentProviderWaffoPancake {
 		return "", decimal.Zero, fmt.Errorf("waffo pancake subscription order not found for tradeNo=%s", tradeNo)
 	}

@@ -40,6 +40,7 @@ import { getLobeIcon } from '@/lib/lobe-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
+import { DEFAULT_GROUP } from '../constants'
 import {
   buildGroupModelsDirectory,
   buildVendorGroupDirectory,
@@ -994,6 +995,17 @@ export function ApiKeyVendorGroupPicker(props: ApiKeyVendorGroupPickerProps) {
               </Badge>
             )}
           </span>
+          {props.selectedGroup ? (
+            <button
+              type='button'
+              disabled={props.disabled}
+              data-slot='follow-user-group-button'
+              onClick={() => handleSelectGroup(DEFAULT_GROUP)}
+              className='text-muted-foreground hover:text-foreground hover:bg-accent/60 inline-flex h-7 shrink-0 items-center rounded-md px-2 text-xs font-medium transition-colors'
+            >
+              {t('Follow user group')}
+            </button>
+          ) : null}
         </div>
 
         {!modelsDrawerOpen ? (
