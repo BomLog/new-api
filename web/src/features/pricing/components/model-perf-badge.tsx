@@ -109,7 +109,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
                   key={sample.ts}
                   aria-hidden
                   className={cn(
-                    'h-full w-[3px] shrink-0 rounded-xs',
+                    'h-full w-[3px] shrink-0 origin-bottom rounded-xs transition-transform duration-150 hover:scale-y-125',
                     getSuccessRateDotClass(sample.success_rate)
                   )}
                 />

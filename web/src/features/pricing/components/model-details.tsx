@@ -27,10 +27,12 @@ import {
   Info,
   Layers,
   Maximize2,
+  Search,
   Sparkles,
   Timer,
+  X,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -39,6 +41,7 @@ import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { GroupBadge } from '@/components/group-badge'
 import { PublicLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
   Sheet,
   SheetContent,
@@ -79,6 +82,7 @@ import {
   type DynamicPriceEntry,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
+import { extractGroupDescription } from '../lib/group-display'
 import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
 import {
   withBasePricing,
@@ -308,7 +312,13 @@ function OverviewSummaryGrid(props: { model: PricingModel }) {
 
 function CatalogPillList(props: { items: string[] }) {
   return (
-    <div className='flex min-w-0 flex-wrap gap-1.5'>
+    <div
+      className={cn(
+        'flex min-w-0 flex-wrap gap-1.5',
+        props.items.length > 10 &&
+          'hover-scrollbar max-h-32 overflow-y-auto pr-1'
+      )}
+    >
       {props.items.map((item) => (
         <span
           key={item}
@@ -1003,7 +1013,7 @@ function getDynamicFormattedPricesByTier(
 type GroupPricingSectionProps = {
   model: PricingModel
   groupRatio: Record<string, number>
-  usableGroup: Record<string, { desc: string; ratio: number }>
+  usableGroup: Record<string, string | { desc: string; ratio: number }>
   autoGroups: string[]
   priceRate: number
   usdExchangeRate: number
@@ -1091,11 +1101,55 @@ function ProviderGroupPricingSection(
 ) {
   const { t, i18n } = useTranslation()
   const showRechargePrice = props.showRechargePrice ?? false
+  const [groupSearch, setGroupSearch] = useState('')
 
   const availableGroups = useMemo(
     () => getAvailableGroups(props.model, props.usableGroup || {}),
     [props.model, props.usableGroup]
   )
+
+  const filteredGroups = useMemo(() => {
+    const query = groupSearch.trim().toLowerCase()
+    if (!query) return availableGroups
+    return availableGroups.filter((group) => {
+      const desc = extractGroupDescription(props.usableGroup?.[group]) ?? ''
+      const ratio = props.groupRatio[group] ?? 1
+      return `${group} ${desc} x${ratio} ${ratio}x`
+        .toLowerCase()
+        .includes(query)
+    })
+  }, [availableGroups, groupSearch, props.usableGroup, props.groupRatio])
+
+  const showGroupSearch = availableGroups.length > 8
+  const renderGroupSearchBar = () => {
+    if (!showGroupSearch) return null
+    return (
+      <div className='relative mb-3'>
+        <Search
+          aria-hidden
+          className='text-muted-foreground/70 pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2'
+        />
+        <Input
+          type='text'
+          value={groupSearch}
+          onChange={(event) => setGroupSearch(event.target.value)}
+          placeholder={t('Search groups...')}
+          aria-label={t('Search groups...')}
+          className='border-border/60 bg-muted/25 h-8 rounded-lg pr-8 pl-8 text-xs md:text-xs'
+        />
+        {groupSearch && (
+          <button
+            type='button'
+            onClick={() => setGroupSearch('')}
+            aria-label={t('Clear search')}
+            className='text-muted-foreground hover:text-foreground absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-md transition-colors'
+          >
+            <X className='size-3' />
+          </button>
+        )}
+      </div>
+    )
+  }
 
   const isTokenBased = isTokenBasedModel(props.model)
   const tokenUnitLabel = props.tokenUnit === 'K' ? '1K' : '1M'
@@ -1225,154 +1279,169 @@ function ProviderGroupPricingSection(
           <SectionTitle>{t('Pricing by Group')}</SectionTitle>
         )}
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
-        <div className='space-y-3'>
-          {availableGroups.map((group) => {
-            const ratio = props.groupRatio[group] || 1
-            const formattedPricesByTier =
-              formattedPricesByGroup.get(group) ??
-              new Map<DynamicPricingTier, Map<string, string>>()
+        {renderGroupSearchBar()}
+        {filteredGroups.length === 0 ? (
+          <p className='text-muted-foreground py-4 text-center text-xs'>
+            {t('No group found.')}
+          </p>
+        ) : (
+          <div
+            className={cn(
+              'space-y-3',
+              showGroupSearch &&
+                'hover-scrollbar max-h-[420px] overflow-y-auto pr-1'
+            )}
+          >
+            {filteredGroups.map((group) => {
+              const ratio = props.groupRatio[group] || 1
+              const formattedPricesByTier =
+                formattedPricesByGroup.get(group) ??
+                new Map<DynamicPricingTier, Map<string, string>>()
 
-            return (
-              <div key={group} className='overflow-hidden rounded-lg border'>
-                <div className='bg-muted/20 flex items-center justify-between gap-3 border-b px-3 py-2'>
-                  <GroupBadge group={group} size='sm' />
-                  <span className='text-muted-foreground font-mono text-xs'>
-                    {ratio}x
-                  </span>
-                </div>
-                <StaticDataTable
-                  className='rounded-none border-0'
-                  tableClassName='text-sm'
-                  headerRowClassName='hover:bg-transparent'
-                  data={dynamicTiers}
-                  getRowKey={(tier, tierIndex) =>
-                    `${group}-${tier.label}-${tierIndex}`
-                  }
-                  columns={[
-                    ...(hasSimpleTaskPricing(props.model)
-                      ? []
-                      : [
-                          {
-                            id: 'tier',
-                            header: props.model.billing_usage_schema
-                              ? t('Applicable conditions')
-                              : t('Tier'),
-                            className: thClass,
-                            cellClassName:
-                              'text-muted-foreground py-2.5 whitespace-normal break-words',
-                            cell: (tier: DynamicPricingTier) => {
-                              if ('unitPrices' in tier) {
-                                return (
-                                  taskTierConditions(
-                                    tier as ParsedTaskTier,
-                                    props.model.billing_usage_schema,
-                                    i18n.language,
-                                    t
-                                  ) ||
-                                  t(
-                                    dynamicTiers.length > 1
-                                      ? 'Other cases'
-                                      : 'All requests'
+              return (
+                <div key={group} className='overflow-hidden rounded-lg border'>
+                  <div className='bg-muted/20 flex items-center justify-between gap-3 border-b px-3 py-2'>
+                    <GroupBadge group={group} size='sm' />
+                    <span className='text-muted-foreground font-mono text-xs'>
+                      {ratio}x
+                    </span>
+                  </div>
+                  <StaticDataTable
+                    className='rounded-none border-0'
+                    tableClassName='text-sm'
+                    headerRowClassName='hover:bg-transparent'
+                    data={dynamicTiers}
+                    getRowKey={(tier, tierIndex) =>
+                      `${group}-${tier.label}-${tierIndex}`
+                    }
+                    columns={[
+                      ...(hasSimpleTaskPricing(props.model)
+                        ? []
+                        : [
+                            {
+                              id: 'tier',
+                              header: props.model.billing_usage_schema
+                                ? t('Applicable conditions')
+                                : t('Tier'),
+                              className: thClass,
+                              cellClassName:
+                                'text-muted-foreground py-2.5 whitespace-normal break-words',
+                              cell: (tier: DynamicPricingTier) => {
+                                if ('unitPrices' in tier) {
+                                  return (
+                                    taskTierConditions(
+                                      tier as ParsedTaskTier,
+                                      props.model.billing_usage_schema,
+                                      i18n.language,
+                                      t
+                                    ) ||
+                                    t(
+                                      dynamicTiers.length > 1
+                                        ? 'Other cases'
+                                        : 'All requests'
+                                    )
                                   )
-                                )
-                              }
-                              if (tier.conditionText) {
-                                return `${tier.label}: ${formatBillingCondition(tier.conditionText, t, i18n.language) ?? tier.conditionText}`
-                              }
-                              return tier.label || t('Default')
+                                }
+                                if (tier.conditionText) {
+                                  return `${tier.label}: ${formatBillingCondition(tier.conditionText, t, i18n.language) ?? tier.conditionText}`
+                                }
+                                return tier.label || t('Default')
+                              },
                             },
-                          },
-                        ]),
-                    ...priceFields.map((fieldEntry) => {
-                      const unitLabelKey =
-                        getDynamicPriceUnitLabelKey(fieldEntry)
-                      let unitLabel = taskUsageUnitLabel(
-                        fieldEntry,
-                        i18n.language,
-                        unitLabelKey ? t(unitLabelKey) : ''
-                      )
-                      if (!unitLabel && hasRequestPrice) {
-                        unitLabel = t('{{unit}} tokens', {
-                          unit: tokenUnitLabel,
-                        })
-                      }
-                      const fieldLabel =
-                        fieldEntry.labelKind === 'schema' ? (
-                          <DynamicPriceEntryLabel entry={fieldEntry} />
-                        ) : (
-                          t(fieldEntry.shortLabel)
+                          ]),
+                      ...priceFields.map((fieldEntry) => {
+                        const unitLabelKey =
+                          getDynamicPriceUnitLabelKey(fieldEntry)
+                        let unitLabel = taskUsageUnitLabel(
+                          fieldEntry,
+                          i18n.language,
+                          unitLabelKey ? t(unitLabelKey) : ''
                         )
-                      return {
-                        id: fieldEntry.field,
-                        header: unitLabel ? (
-                          <>
-                            {fieldLabel}
-                            {` / ${unitLabel}`}
-                          </>
-                        ) : (
-                          fieldLabel
-                        ),
-                        className: `${thClass} text-right`,
-                        cellClassName: 'py-2.5 text-right font-mono',
-                        cell: (tier: (typeof dynamicTiers)[number]) =>
-                          formattedPricesByTier
-                            .get(tier)
-                            ?.get(fieldEntry.field) ?? '-',
-                      }
-                    }),
-                  ]}
-                />
-                {usageExampleRows.length > 0 ? (
-                  <div className='border-t'>
-                    <div className='text-muted-foreground px-3 pt-2 text-[10px] font-medium tracking-wider uppercase'>
-                      {t('Price examples')}
-                    </div>
-                    <StaticDataTable
-                      className='rounded-none border-0'
-                      tableClassName='text-sm'
-                      headerRowClassName='hover:bg-transparent'
-                      data={usageExampleRows}
-                      getRowKey={(row) => `${group}-${row.label}`}
-                      columns={[
-                        {
-                          id: 'spec',
-                          header: t('Spec'),
-                          className: thClass,
-                          cellClassName: 'text-muted-foreground py-2.5',
-                          cell: (row) => row.label,
-                        },
-                        {
-                          id: 'price',
-                          header: t('Example price'),
+                        if (!unitLabel && hasRequestPrice) {
+                          unitLabel = t('{{unit}} tokens', {
+                            unit: tokenUnitLabel,
+                          })
+                        }
+                        const fieldLabel =
+                          fieldEntry.labelKind === 'schema' ? (
+                            <DynamicPriceEntryLabel entry={fieldEntry} />
+                          ) : (
+                            t(fieldEntry.shortLabel)
+                          )
+                        return {
+                          id: fieldEntry.field,
+                          header: unitLabel ? (
+                            <>
+                              {fieldLabel}
+                              {` / ${unitLabel}`}
+                            </>
+                          ) : (
+                            fieldLabel
+                          ),
                           className: `${thClass} text-right`,
                           cellClassName: 'py-2.5 text-right font-mono',
-                          cell: (row) =>
-                            `≈ ${formatTaskUsageUnitPrice(row.total, {
-                              tokenUnit: props.tokenUnit,
-                              showRechargePrice,
-                              priceRate: props.priceRate,
-                              usdExchangeRate: props.usdExchangeRate,
-                              groupRatioMultiplier: ratio,
-                            })}`,
-                        },
-                      ]}
-                    />
-                    <p className='text-muted-foreground/40 px-3 pb-2 text-[10px]'>
-                      {t('Approximate prices for common specs.')}
-                    </p>
-                  </div>
-                ) : null}
-              </div>
-            )
-          })}
-          <p className='text-muted-foreground/40 mt-1.5 text-[10px]'>
-            {dynamicTiers.some(
-              (tier) => 'unitPrices' in tier || tier.billingUnit === 'request'
-            )
-              ? t('Prices shown per usage unit')
-              : t('Prices shown per {{unit}} tokens', { unit: tokenUnitLabel })}
-          </p>
-        </div>
+                          cell: (tier: (typeof dynamicTiers)[number]) =>
+                            formattedPricesByTier
+                              .get(tier)
+                              ?.get(fieldEntry.field) ?? '-',
+                        }
+                      }),
+                    ]}
+                  />
+                  {usageExampleRows.length > 0 ? (
+                    <div className='border-t'>
+                      <div className='text-muted-foreground px-3 pt-2 text-[10px] font-medium tracking-wider uppercase'>
+                        {t('Price examples')}
+                      </div>
+                      <StaticDataTable
+                        className='rounded-none border-0'
+                        tableClassName='text-sm'
+                        headerRowClassName='hover:bg-transparent'
+                        data={usageExampleRows}
+                        getRowKey={(row) => `${group}-${row.label}`}
+                        columns={[
+                          {
+                            id: 'spec',
+                            header: t('Spec'),
+                            className: thClass,
+                            cellClassName: 'text-muted-foreground py-2.5',
+                            cell: (row) => row.label,
+                          },
+                          {
+                            id: 'price',
+                            header: t('Example price'),
+                            className: `${thClass} text-right`,
+                            cellClassName: 'py-2.5 text-right font-mono',
+                            cell: (row) =>
+                              `≈ ${formatTaskUsageUnitPrice(row.total, {
+                                tokenUnit: props.tokenUnit,
+                                showRechargePrice,
+                                priceRate: props.priceRate,
+                                usdExchangeRate: props.usdExchangeRate,
+                                groupRatioMultiplier: ratio,
+                              })}`,
+                          },
+                        ]}
+                      />
+                      <p className='text-muted-foreground/40 px-3 pb-2 text-[10px]'>
+                        {t('Approximate prices for common specs.')}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })}
+            <p className='text-muted-foreground/40 mt-1.5 text-[10px]'>
+              {dynamicTiers.some(
+                (tier) => 'unitPrices' in tier || tier.billingUnit === 'request'
+              )
+                ? t('Prices shown per usage unit')
+                : t('Prices shown per {{unit}} tokens', {
+                    unit: tokenUnitLabel,
+                  })}
+            </p>
+          </div>
+        )}
       </section>
     )
   }
@@ -1414,62 +1483,77 @@ function ProviderGroupPricingSection(
     <section>
       {!props.hideTitle && <SectionTitle>{t('Pricing by Group')}</SectionTitle>}
       <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
-      <StaticDataTable
-        className='-mx-4 rounded-none border-0 sm:mx-0'
-        tableClassName='text-sm'
-        headerRowClassName='hover:bg-transparent'
-        data={availableGroups}
-        getRowKey={(group) => group}
-        columns={[
-          {
-            id: 'group',
-            header: t('Group'),
-            className: thClass,
-            cellClassName: 'py-2.5',
-            cell: (group) => <GroupBadge group={group} size='sm' />,
-          },
-          {
-            id: 'ratio',
-            header: t('Ratio'),
-            className: thClass,
-            cellClassName: 'text-muted-foreground py-2.5 font-mono',
-            cell: (group) => `${props.groupRatio[group] || 1}x`,
-          },
-          ...(isTokenBased
-            ? [
-                {
-                  id: 'input',
-                  header: t('Input'),
-                  className: `${thClass} text-right`,
-                  cellClassName: 'py-2.5 text-right font-mono',
-                  cell: (group: string) => renderGroupPrice(group, 'input'),
-                },
-                {
-                  id: 'output',
-                  header: t('Output'),
-                  className: `${thClass} text-right`,
-                  cellClassName: 'py-2.5 text-right font-mono',
-                  cell: (group: string) => renderGroupPrice(group, 'output'),
-                },
-                ...extraPriceTypes.map((ep) => ({
-                  id: ep.type,
-                  header: ep.label,
-                  className: `${thClass} text-right`,
-                  cellClassName: 'py-2.5 text-right font-mono',
-                  cell: (group: string) => renderGroupPrice(group, ep.type),
-                })),
-              ]
-            : [
-                {
-                  id: 'price',
-                  header: t('Price'),
-                  className: `${thClass} text-right`,
-                  cellClassName: 'py-2.5 text-right font-mono',
-                  cell: renderFixedGroupPrice,
-                },
-              ]),
-        ]}
-      />
+      {renderGroupSearchBar()}
+      {filteredGroups.length === 0 ? (
+        <p className='text-muted-foreground py-4 text-center text-xs'>
+          {t('No group found.')}
+        </p>
+      ) : (
+        <div
+          className={cn(
+            showGroupSearch &&
+              'hover-scrollbar max-h-[380px] overflow-y-auto pr-1'
+          )}
+        >
+          <StaticDataTable
+            className='-mx-4 rounded-none border-0 sm:mx-0'
+            tableClassName='text-sm'
+            headerRowClassName='hover:bg-transparent'
+            data={filteredGroups}
+            getRowKey={(group) => group}
+            columns={[
+              {
+                id: 'group',
+                header: t('Group'),
+                className: thClass,
+                cellClassName: 'py-2.5',
+                cell: (group) => <GroupBadge group={group} size='sm' />,
+              },
+              {
+                id: 'ratio',
+                header: t('Ratio'),
+                className: thClass,
+                cellClassName: 'text-muted-foreground py-2.5 font-mono',
+                cell: (group) => `${props.groupRatio[group] || 1}x`,
+              },
+              ...(isTokenBased
+                ? [
+                    {
+                      id: 'input',
+                      header: t('Input'),
+                      className: `${thClass} text-right`,
+                      cellClassName: 'py-2.5 text-right font-mono',
+                      cell: (group: string) => renderGroupPrice(group, 'input'),
+                    },
+                    {
+                      id: 'output',
+                      header: t('Output'),
+                      className: `${thClass} text-right`,
+                      cellClassName: 'py-2.5 text-right font-mono',
+                      cell: (group: string) =>
+                        renderGroupPrice(group, 'output'),
+                    },
+                    ...extraPriceTypes.map((ep) => ({
+                      id: ep.type,
+                      header: ep.label,
+                      className: `${thClass} text-right`,
+                      cellClassName: 'py-2.5 text-right font-mono',
+                      cell: (group: string) => renderGroupPrice(group, ep.type),
+                    })),
+                  ]
+                : [
+                    {
+                      id: 'price',
+                      header: t('Price'),
+                      className: `${thClass} text-right`,
+                      cellClassName: 'py-2.5 text-right font-mono',
+                      cell: renderFixedGroupPrice,
+                    },
+                  ]),
+            ]}
+          />
+        </div>
+      )}
       <div className='-mx-4 sm:mx-0'>
         {isTokenBased && (
           <p className='text-muted-foreground/40 mt-1.5 px-4 text-[10px] sm:px-0'>
@@ -1496,7 +1580,7 @@ const TAB_META: Record<
 export interface ModelDetailsContentProps {
   model: PricingModel
   groupRatio: Record<string, number>
-  usableGroup: Record<string, { desc: string; ratio: number }>
+  usableGroup: Record<string, string | { desc: string; ratio: number }>
   endpointMap: Record<string, { path?: string; method?: string }>
   autoGroups: string[]
   priceRate: number

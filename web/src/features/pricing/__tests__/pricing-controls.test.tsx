@@ -32,6 +32,10 @@ import {
   filterByMinContext,
   filterByQuotaType,
 } from '../lib/filters'
+import {
+  extractGroupDescription,
+  sortGroupsForDisplay,
+} from '../lib/group-display'
 import type { PricingModel } from '../types'
 
 function toolbarProps(): PricingToolbarProps {
@@ -504,5 +508,134 @@ describe('pricing controls', () => {
     expect(within(specsGroup).getByText('Reasoning')).toBeVisible()
     expect(within(specsGroup).getByText('Vision')).toBeVisible()
     expect(within(specsGroup).getByText('+2')).toBeVisible()
+  })
+
+  it('displays active filter pills in toolbar and clears individual or all filters', async () => {
+    const props = {
+      ...toolbarProps(),
+      vendorFilter: 'OpenAI',
+      groupFilter: 'premium',
+      hasActiveFilters: true,
+      activeFilterCount: 2,
+    }
+    const user = userEvent.setup()
+    render(<PricingToolbar {...props} />)
+
+    await user.click(screen.getByRole('button', { name: /Provider: OpenAI/ }))
+    expect(props.onVendorChange).toHaveBeenCalledWith('all')
+
+    await user.click(screen.getByRole('button', { name: 'Clear all' }))
+    expect(props.onClearFilters).toHaveBeenCalledOnce()
+  })
+
+  it('keeps many groups compact in sidebar with pinned active selection, inline search, and expand/collapse toggle', async () => {
+    const groups = Array.from(
+      { length: 16 },
+      (_, idx) => `tier-group-${idx + 1}`
+    )
+    const groupRatios = Object.fromEntries(
+      groups.map((group, idx) => [group, [0.5, 1, 2][idx % 3]])
+    )
+    const groupDescriptions = {
+      'tier-group-14': 'Anthropic discounted fast lane',
+    }
+    const onGroupChange = vi.fn()
+    const user = userEvent.setup()
+
+    const { rerender } = render(
+      <PricingSidebar
+        {...toolbarProps()}
+        groups={groups}
+        groupRatios={groupRatios}
+        groupDescriptions={groupDescriptions}
+        groupFilter='tier-group-14'
+        onGroupChange={onGroupChange}
+        hasActiveFilters
+      />
+    )
+
+    // Pinned selected group + description strip remain visible while collapsed
+    expect(
+      screen.getByRole('button', { name: /tier-group-14/ })
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('Anthropic discounted fast lane')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /tier-group-16/ })).toBeNull()
+
+    // Expand all groups and collapse back
+    const expandButton = screen.getByRole('button', { name: 'Show all (16)' })
+    expect(expandButton).toHaveAttribute('aria-expanded', 'false')
+    await user.click(expandButton)
+    expect(screen.getByRole('button', { name: /tier-group-16/ })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Show less' }))
+    expect(screen.queryByRole('button', { name: /tier-group-16/ })).toBeNull()
+
+    // Filter groups by description or name via inline search
+    const searchInput = screen.getByRole('textbox', {
+      name: 'Search groups...',
+    })
+    await user.type(searchInput, 'discounted')
+    expect(screen.getByRole('button', { name: /tier-group-14/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /tier-group-1\b/ })).toBeNull()
+
+    await user.clear(searchInput)
+    await user.type(searchInput, 'non-existent-group')
+    expect(screen.getByText('No group found.')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'Clear search' }))
+    await user.click(screen.getByRole('button', { name: 'All Groups' }))
+    expect(onGroupChange).toHaveBeenCalledWith('all')
+
+    rerender(
+      <PricingSidebar
+        {...toolbarProps()}
+        groups={groups}
+        groupRatios={groupRatios}
+        groupDescriptions={groupDescriptions}
+        groupFilter='all'
+        onGroupChange={onGroupChange}
+      />
+    )
+    expect(screen.queryByText('Anthropic discounted fast lane')).toBeNull()
+  })
+
+  it('switches pricing group from the toolbar searchable combobox', async () => {
+    const groups = Array.from({ length: 12 }, (_, idx) => `route-${idx + 1}`)
+    const groupRatios = { 'route-11': 0.5, 'route-1': 1 }
+    const groupDescriptions = { 'route-11': 'Economy Claude route' }
+    const props = {
+      ...toolbarProps(),
+      groups,
+      groupRatios,
+      groupDescriptions,
+    }
+    const user = userEvent.setup()
+
+    render(<PricingToolbar {...props} />)
+
+    const trigger = screen.getByRole('combobox', {
+      name: 'Select pricing group',
+    })
+    await user.click(trigger)
+    const search = await screen.findByPlaceholderText('Search groups...')
+    await user.type(search, 'Economy')
+    await user.click(screen.getByRole('option', { name: /route-11/ }))
+    expect(props.onGroupChange).toHaveBeenCalledWith('route-11')
+  })
+
+  it('extracts group descriptions from both backend string values and object shapes and prioritizes default/vip groups', () => {
+    expect(extractGroupDescription('Anthropic 特惠线路')).toBe(
+      'Anthropic 特惠线路'
+    )
+    expect(extractGroupDescription({ desc: 'Legacy desc' })).toBe('Legacy desc')
+    expect(extractGroupDescription('   ')).toBeUndefined()
+    expect(
+      sortGroupsForDisplay([
+        'backup-eu',
+        'svip',
+        'claude-eco',
+        'default',
+        'vip',
+      ])
+    ).toEqual(['default', 'vip', 'svip', 'backup-eu', 'claude-eco'])
   })
 })

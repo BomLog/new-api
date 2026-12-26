@@ -89,25 +89,27 @@ export function PricingTable(props: PricingTableProps) {
 
   return (
     <div className='space-y-4'>
-      <DataTableView
-        table={table}
-        isLoading={isLoading}
-        emptyTitle={t('No Models Found')}
-        emptyDescription={t('No models match your current filters.')}
-        skeletonKeyPrefix='pricing-skeleton'
-        applyHeaderSize
-        getColumnClassName={(_columnId, kind) =>
-          kind === 'header' ? 'text-muted-foreground font-medium' : undefined
-        }
-        renderRow={(row: Row<PricingModel>) => (
-          <DataTableRow
-            key={row.id}
-            row={row}
-            className='hover:bg-muted/30 cursor-pointer transition-colors'
-            onClick={() => handleRowClick(row.original)}
-          />
-        )}
-      />
+      <div className='border-border/70 bg-card overflow-hidden rounded-2xl border shadow-2xs'>
+        <DataTableView
+          table={table}
+          isLoading={isLoading}
+          emptyTitle={t('No Models Found')}
+          emptyDescription={t('No models match your current filters.')}
+          skeletonKeyPrefix='pricing-skeleton'
+          applyHeaderSize
+          getColumnClassName={(_columnId, kind) =>
+            kind === 'header' ? 'text-muted-foreground font-medium' : undefined
+          }
+          renderRow={(row: Row<PricingModel>) => (
+            <DataTableRow
+              key={row.id}
+              row={row}
+              className='hover:bg-muted/35 cursor-pointer transition-colors'
+              onClick={() => handleRowClick(row.original)}
+            />
+          )}
+        />
+      </div>
 
       {!isLoading && models.length > 0 && <DataTablePagination table={table} />}
     </div>

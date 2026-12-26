@@ -1082,3 +1082,148 @@ For commercial licensing, please contact support@quantumnous.com
     transparent 100%
   );
 }
+
+/* ── Model Square (Pricing) micro-animations ── */
+@keyframes pricing-ambient-drift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -8px, 0) scale(1.03);
+  }
+  100% {
+    transform: translate3d(0, 4px, 0) scale(1.01);
+  }
+}
+
+.pricing-ambient-drift {
+  animation: pricing-ambient-drift 18s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes pricing-hero-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pricing-hero-enter {
+  animation: pricing-hero-enter 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: var(--hero-delay, 0ms);
+}
+
+@keyframes pricing-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.pricing-card-enter {
+  animation: pricing-card-enter 340ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: var(--stagger-delay, 0ms);
+}
+
+.pricing-card-spotlight {
+  background: radial-gradient(
+    300px circle at var(--card-x, 50%) var(--card-y, 0%),
+    color-mix(in oklch, var(--primary) 10%, transparent),
+    transparent 72%
+  );
+}
+
+.dark .pricing-card-spotlight {
+  background: radial-gradient(
+    300px circle at var(--card-x, 50%) var(--card-y, 0%),
+    color-mix(in oklch, var(--primary) 16%, transparent),
+    transparent 72%
+  );
+}
+
+@keyframes pricing-price-swap {
+  from {
+    opacity: 0.45;
+    transform: translate3d(0, 3px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pricing-price-swap {
+  animation: pricing-price-swap 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pricing-count-pop {
+  0% {
+    opacity: 0.4;
+    transform: translate3d(0, 4px, 0) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.pricing-count-pop {
+  display: inline-block;
+  animation: pricing-count-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pricing-view-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pricing-view-enter {
+  animation: pricing-view-enter 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pricing-slide-fade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pricing-slide-fade {
+  animation: pricing-slide-fade 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pricing-ambient-drift,
+  .pricing-hero-enter,
+  .pricing-card-enter,
+  .pricing-price-swap,
+  .pricing-count-pop,
+  .pricing-view-enter,
+  .pricing-slide-fade {
+    animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+  }
+
+  .pricing-card-spotlight {
+    display: none;
+  }
+}

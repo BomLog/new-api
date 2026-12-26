@@ -193,7 +193,7 @@ export function usePricingColumns(
             items={groups.map((group) => (
               <GroupBadge key={group} group={group} size='sm' />
             ))}
-            tooltipClassName='max-w-[280px] p-2'
+            tooltipClassName='border-border bg-popover max-h-48 max-w-[320px] overflow-y-auto p-2'
           />
         )
       },
