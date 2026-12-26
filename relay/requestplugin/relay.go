@@ -486,6 +486,7 @@ func settle(c *gin.Context, outcome Outcome) *types.NewAPIError {
 			logger.LogWarn(c, common.LogText("request plugin instance %s (%s) failed at %s: %s", step.Instance, step.Plugin, step.Stage, step.Error))
 		}
 	}
+	notifyStageViolations(c, outcome)
 	if rejected := outcome.Rejected; rejected != nil {
 		service.RequestPolicy(c).AddEvent(service.PolicyEvent{ErrorCode: string(types.ErrorCodeRequestRejected), ErrorSource: "local", Decision: service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "plugin"}, Health: "unchanged"})
 		message := rejected.Message

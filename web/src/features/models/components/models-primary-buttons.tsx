@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Plus, MoreHorizontal, List, AlertCircle } from 'lucide-react'
+import { Plus, MoreHorizontal, List, AlertCircle, Sparkles } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -56,12 +56,20 @@ export function ModelsPrimaryButtons() {
     setOpen('sync-wizard')
   }
 
+  const handleSmartEnrich = () => {
+    setOpen('smart-enrich')
+  }
+
   const handlePrefillGroups = () => {
     setOpen('prefill-groups')
   }
 
   return (
     <div className='flex flex-wrap items-center gap-2'>
+      <Button onClick={handleSmartEnrich} variant='outline' size='sm'>
+        <Sparkles className='h-4 w-4' />
+        {t('Smart enrich')}
+      </Button>
       <Button onClick={handleSync} variant='outline' size='sm'>
         {t('Sync metadata')}
       </Button>

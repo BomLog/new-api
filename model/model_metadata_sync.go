@@ -41,16 +41,17 @@ func lockMetadataMutation(tx *gorm.DB) error {
 
 var ErrMetadataSyncConflict = errors.New("metadata changed; preview again before applying")
 
-var MetadataSyncFields = []string{"description", "icon", "tags", "vendor", "endpoints", "name_rule", "status"}
+var MetadataSyncFields = []string{"description", "icon", "tags", "vendor", "endpoints", "name_rule", "status", "specs"}
 
 type MetadataValues struct {
-	Description string `json:"description"`
-	Icon        string `json:"icon"`
-	Tags        string `json:"tags"`
-	Vendor      string `json:"vendor"`
-	Endpoints   string `json:"endpoints"`
-	NameRule    int    `json:"name_rule"`
-	Status      int    `json:"status"`
+	Description string      `json:"description"`
+	Icon        string      `json:"icon"`
+	Tags        string      `json:"tags"`
+	Vendor      string      `json:"vendor"`
+	Endpoints   string      `json:"endpoints"`
+	NameRule    int         `json:"name_rule"`
+	Status      int         `json:"status"`
+	Specs       *ModelSpecs `json:"specs,omitempty"`
 }
 
 type MetadataSyncSelection struct {
@@ -72,7 +73,15 @@ type MetadataSyncResult struct {
 }
 
 func MetadataRecordVersion(local *Model, localVendor, upstreamVendor *Vendor) string {
-	encoded, _ := common.Marshal([]any{local, localVendor, upstreamVendor})
+	var localSpecs ModelSpecs
+	if local != nil {
+		localSpecs, _ = GetModelSpecs(local.ModelName)
+	}
+	if localSpecs.IsEmpty() {
+		encoded, _ := common.Marshal([]any{local, localVendor, upstreamVendor})
+		return fmt.Sprintf("%x", sha256.Sum256(encoded))
+	}
+	encoded, _ := common.Marshal([]any{local, localVendor, upstreamVendor, localSpecs})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
@@ -85,9 +94,16 @@ func GetMetadataSyncState(db *gorm.DB) (map[string]*Model, map[string]*Vendor, e
 	if err := db.Session(&gorm.Session{}).Order("id").Find(&vendors).Error; err != nil {
 		return nil, nil, err
 	}
+	specsMap, err := loadModelSpecsFromDB(db)
+	if err != nil {
+		return nil, nil, err
+	}
 	modelMap := make(map[string]*Model, len(models))
 	vendorMap := make(map[string]*Vendor, len(vendors))
 	for _, item := range models {
+		if specs, ok := specsMap[item.ModelName]; ok {
+			item.ApplySpecs(specs)
+		}
 		modelMap[item.ModelName] = item
 	}
 	for _, item := range vendors {
@@ -185,6 +201,7 @@ func ApplyMetadataSync(updates []MetadataSyncUpdate, upstreamVendors map[string]
 		}
 	}
 	result := &MetadataSyncResult{CreatedModels: []string{}, UpdatedModels: []MetadataSyncSelection{}, CreatedVendors: []string{}}
+	var publishedSpecs map[string]ModelSpecs
 	err := metadataTransaction(func(tx *gorm.DB) error {
 		locals, vendors, err := GetMetadataSyncState(lockForUpdate(tx))
 		if err != nil {
@@ -211,6 +228,7 @@ func ApplyMetadataSync(updates []MetadataSyncUpdate, upstreamVendors map[string]
 				return ErrMetadataSyncConflict
 			}
 		}
+		specUpdates := make(map[string]ModelSpecs)
 		for _, update := range updates {
 			fields := make(map[string]any)
 			selected := update.Fields
@@ -231,6 +249,13 @@ func ApplyMetadataSync(updates []MetadataSyncUpdate, upstreamVendors map[string]
 					fields[field] = update.Values.NameRule
 				case "status":
 					fields[field] = update.Values.Status
+				case "specs":
+					if update.Values.Specs != nil {
+						normalized := NormalizeModelSpecs(*update.Values.Specs)
+						if !normalized.IsEmpty() || !update.Create {
+							specUpdates[update.ModelName] = normalized
+						}
+					}
 				case "vendor":
 					vendorID := 0
 					name := update.Values.Vendor
@@ -266,16 +291,29 @@ func ApplyMetadataSync(updates []MetadataSyncUpdate, upstreamVendors map[string]
 				}
 				result.CreatedModels = append(result.CreatedModels, update.ModelName)
 			} else {
-				if err := tx.Model(&Model{}).Where("id = ?", locals[update.ModelName].Id).Updates(fields).Error; err != nil {
-					return err
+				_, hasSpecUpdate := specUpdates[update.ModelName]
+				if len(fields) > 1 || hasSpecUpdate {
+					if err := tx.Model(&Model{}).Where("id = ?", locals[update.ModelName].Id).Updates(fields).Error; err != nil {
+						return err
+					}
 				}
 				result.UpdatedModels = append(result.UpdatedModels, update.MetadataSyncSelection)
 			}
+		}
+		if len(specUpdates) > 0 {
+			nextSpecs, specErr := mutateModelSpecsTx(tx, specUpdates, nil)
+			if specErr != nil {
+				return specErr
+			}
+			publishedSpecs = nextSpecs
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	if publishedSpecs != nil {
+		publishModelSpecsCache(publishedSpecs)
 	}
 	RefreshPricing()
 	return result, nil

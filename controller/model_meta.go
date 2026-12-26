@@ -258,6 +258,7 @@ func enrichModels(models []*model.Model) error {
 			continue
 		}
 		metadata.HasMetadata = metadata.Id > 0
+		metadata.ApplySpecs(model.ResolveModelSpecs(metadata.ModelName, metadata))
 		channelIDs := make(map[int]struct{})
 		for name, ids := range configured {
 			if metadata.MatchesName(name) {

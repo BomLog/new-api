@@ -34,6 +34,7 @@ import type { RequestPluginConfigSchema } from '../types'
 import { RequestPluginConfigField } from './request-plugin-config-field'
 import { RequestPluginConfigModelValues } from './request-plugin-config-model-values'
 import { RequestPluginConfigRows } from './request-plugin-config-rows'
+import { UniversalModerationConfigTabs } from './universal-moderation-config-tabs'
 
 type RequestPluginConfigFormProps = {
   pluginKey: string
@@ -71,76 +72,92 @@ export function RequestPluginConfigForm(props: RequestPluginConfigFormProps) {
     props.onChange({ ...props.draft, [name]: value })
   }
 
+  const renderEntry = (name: string) => {
+    const field = properties[name]
+    // A hidden field keeps its value for when it shows again.
+    if (!field || !requestPluginFieldVisible(field, properties, props.draft)) {
+      return null
+    }
+    const id = `request-plugin-config-${name}`
+    const kind = requestPluginFieldKind(field)
+    if (kind === 'modelValues') {
+      return (
+        <RequestPluginConfigModelValues
+          key={name}
+          className='px-4 py-3.5'
+          id={id}
+          name={name}
+          field={field}
+          rows={(props.draft[name] as RequestPluginConfigRow[]) ?? []}
+          models={props.models}
+          disabled={props.disabled}
+          errorFor={errorFor}
+          onChange={(rows, path) => update(name, rows, path)}
+        />
+      )
+    }
+    if (kind === 'rows') {
+      return (
+        <RequestPluginConfigRows
+          key={name}
+          className='px-4 py-3.5'
+          id={id}
+          name={name}
+          field={field}
+          rows={(props.draft[name] as RequestPluginConfigRow[]) ?? []}
+          disabled={props.disabled}
+          errorFor={errorFor}
+          onChange={(rows, path) => update(name, rows, path)}
+        />
+      )
+    }
+    return (
+      <div key={name} className='px-4 py-3.5'>
+        <RequestPluginConfigField
+          id={id}
+          name={name}
+          field={field}
+          value={props.draft[name]}
+          required={required.has(name)}
+          error={errorFor(name)}
+          disabled={props.disabled}
+          onChange={(value) => update(name, value)}
+          action={
+            props.pluginKey === 'param-override' &&
+            name === 'override' && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={props.disabled}
+                onClick={() => setVisualField(name)}
+              >
+                <Wand2 aria-hidden='true' />
+                {t('Visual edit')}
+              </Button>
+            )
+          }
+        />
+      </div>
+    )
+  }
+
+  if (props.pluginKey === 'universal-moderation') {
+    return (
+      <UniversalModerationConfigTabs
+        properties={properties}
+        draft={props.draft}
+        errors={props.errors}
+        showAllErrors={props.showAllErrors}
+        touched={touched}
+        renderField={renderEntry}
+      />
+    )
+  }
+
   return (
     <div className='divide-y rounded-xl border'>
-      {entries.map(([name, field]) => {
-        // A hidden field keeps its value for when it shows again.
-        if (!requestPluginFieldVisible(field, properties, props.draft)) {
-          return null
-        }
-        const id = `request-plugin-config-${name}`
-        const kind = requestPluginFieldKind(field)
-        if (kind === 'modelValues') {
-          return (
-            <RequestPluginConfigModelValues
-              key={name}
-              className='px-4 py-3.5'
-              id={id}
-              name={name}
-              field={field}
-              rows={(props.draft[name] as RequestPluginConfigRow[]) ?? []}
-              models={props.models}
-              disabled={props.disabled}
-              errorFor={errorFor}
-              onChange={(rows, path) => update(name, rows, path)}
-            />
-          )
-        }
-        if (kind === 'rows') {
-          return (
-            <RequestPluginConfigRows
-              key={name}
-              className='px-4 py-3.5'
-              id={id}
-              name={name}
-              field={field}
-              rows={(props.draft[name] as RequestPluginConfigRow[]) ?? []}
-              disabled={props.disabled}
-              errorFor={errorFor}
-              onChange={(rows, path) => update(name, rows, path)}
-            />
-          )
-        }
-        return (
-          <div key={name} className='px-4 py-3.5'>
-            <RequestPluginConfigField
-              id={id}
-              name={name}
-              field={field}
-              value={props.draft[name]}
-              required={required.has(name)}
-              error={errorFor(name)}
-              disabled={props.disabled}
-              onChange={(value) => update(name, value)}
-              action={
-                props.pluginKey === 'param-override' &&
-                name === 'override' && (
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    disabled={props.disabled}
-                    onClick={() => setVisualField(name)}
-                  >
-                    <Wand2 aria-hidden='true' />
-                    {t('Visual edit')}
-                  </Button>
-                )
-              }
-            />
-          </div>
-        )
-      })}
+      {entries.map(([name]) => renderEntry(name))}
       {visualField && (
         <ParamOverrideEditorDialog
           open

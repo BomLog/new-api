@@ -21,13 +21,19 @@ import { memo, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
+import { formatContextLengthBadge } from '@/features/keys/lib/model-vendor-icons'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { DEFAULT_TOKEN_UNIT } from '../constants'
+import {
+  CAPABILITY_PRIORITY_ORDER,
+  DEFAULT_TOKEN_UNIT,
+  getCapabilityFilterLabels,
+} from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
   getCardExamplePrice,
@@ -69,6 +75,23 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const tags = parseTags(props.model.tags)
   const groups = props.model.enable_groups || []
   const endpoints = props.model.supported_endpoint_types || []
+  const contextBadge = formatContextLengthBadge(props.model.context_length)
+  const maxOutputBadge = formatContextLengthBadge(props.model.max_output_tokens)
+  const capabilityLabels = getCapabilityFilterLabels(t)
+  const orderedCapabilities = useMemo(() => {
+    const caps = props.model.capabilities ?? []
+    if (caps.length === 0) return []
+    const set = new Set(caps)
+    return CAPABILITY_PRIORITY_ORDER.filter((cap) => set.has(cap))
+  }, [props.model.capabilities])
+  const visibleCapabilities = orderedCapabilities.slice(0, 3)
+  const hiddenCapabilityCount =
+    orderedCapabilities.length - visibleCapabilities.length
+  const hasCardSpecs = Boolean(
+    contextBadge ||
+    props.model.parameter_count ||
+    visibleCapabilities.length > 0
+  )
   const modelIconKey = props.model.icon || props.model.vendor_icon
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
   const initial = props.model.model_name?.charAt(0).toUpperCase() || '?'
@@ -310,6 +333,55 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           <p className='text-muted-foreground line-clamp-2 text-[13px] leading-5 break-words'>
             {props.model.description || t('No description available.')}
           </p>
+          {hasCardSpecs && (
+            <div
+              role='group'
+              aria-label={t('Specifications & capabilities')}
+              className='flex flex-wrap items-center gap-1 pt-0.5'
+            >
+              {contextBadge && (
+                <Badge
+                  variant='secondary'
+                  className='h-5 px-1.5 font-mono text-[11px] font-medium'
+                  title={
+                    maxOutputBadge
+                      ? `${t('Context length')}: ${contextBadge} · ${t('Max output tokens')}: ${maxOutputBadge}`
+                      : `${t('Context length')}: ${contextBadge}`
+                  }
+                >
+                  {contextBadge}
+                </Badge>
+              )}
+              {props.model.parameter_count && (
+                <Badge
+                  variant='outline'
+                  className='h-5 px-1.5 font-mono text-[11px] font-normal'
+                >
+                  {props.model.parameter_count}
+                </Badge>
+              )}
+              {visibleCapabilities.map((cap) => (
+                <Badge
+                  key={cap}
+                  variant='outline'
+                  className='h-5 px-1.5 text-[11px] font-normal'
+                >
+                  {capabilityLabels[cap] ?? cap}
+                </Badge>
+              ))}
+              {hiddenCapabilityCount > 0 && (
+                <span
+                  className='text-muted-foreground text-[11px]'
+                  title={orderedCapabilities
+                    .slice(3)
+                    .map((cap) => capabilityLabels[cap] ?? cap)
+                    .join(', ')}
+                >
+                  +{hiddenCapabilityCount}
+                </span>
+              )}
+            </div>
+          )}
           {tags.length > 0 && (
             <div
               role='group'

@@ -59,6 +59,16 @@ type Model struct {
 	HasMetadata            bool             `json:"has_metadata" gorm:"-"`
 	ConfiguredChannelCount int              `json:"configured_channel_count" gorm:"-"`
 	SquareState            ModelSquareState `json:"square_state" gorm:"-"`
+
+	// Structured catalog specifications & capabilities persisted in options.ModelMetadataSpecs.
+	ContextLength    int      `json:"context_length,omitempty" gorm:"-"`
+	MaxOutputTokens  int      `json:"max_output_tokens,omitempty" gorm:"-"`
+	KnowledgeCutoff  string   `json:"knowledge_cutoff,omitempty" gorm:"-"`
+	ReleaseDate      string   `json:"release_date,omitempty" gorm:"-"`
+	ParameterCount   string   `json:"parameter_count,omitempty" gorm:"-"`
+	InputModalities  []string `json:"input_modalities,omitempty" gorm:"-"`
+	OutputModalities []string `json:"output_modalities,omitempty" gorm:"-"`
+	Capabilities     []string `json:"capabilities,omitempty" gorm:"-"`
 }
 
 // MatchesName applies a metadata rule to a concrete channel model name.
@@ -235,7 +245,8 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
 }
 
 func (mi *Model) Insert() error {
-	return metadataTransaction(func(tx *gorm.DB) error {
+	var publishedSpecs map[string]ModelSpecs
+	err := metadataTransaction(func(tx *gorm.DB) error {
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
@@ -246,8 +257,23 @@ func (mi *Model) Insert() error {
 			return err
 		}
 		mi.Status, mi.SyncOfficial = status, syncOfficial
-		return tx.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]any{"status": status, "sync_official": syncOfficial}).Error
+		if err := tx.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]any{"status": status, "sync_official": syncOfficial}).Error; err != nil {
+			return err
+		}
+		specs := mi.ExtractSpecs()
+		if !specs.IsEmpty() {
+			nextSpecs, specErr := mutateModelSpecsTx(tx, map[string]ModelSpecs{mi.ModelName: specs}, nil)
+			if specErr != nil {
+				return specErr
+			}
+			publishedSpecs = nextSpecs
+		}
+		return nil
 	})
+	if err == nil && publishedSpecs != nil {
+		publishModelSpecsCache(publishedSpecs)
+	}
+	return err
 }
 
 func IsModelNameDuplicated(id int, name string) (bool, error) {
@@ -260,14 +286,39 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 }
 
 func (mi *Model) Update() error {
-	return metadataTransaction(func(tx *gorm.DB) error {
+	var publishedSpecs map[string]ModelSpecs
+	err := metadataTransaction(func(tx *gorm.DB) error {
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
+		var prev Model
+		_ = tx.Select("id", "model_name").First(&prev, "id = ?", mi.Id).Error
 		mi.UpdatedTime = common.GetTimestamp()
-		return tx.Model(&Model{}).Where("id = ?", mi.Id).
-			Select("model_name", "description", "icon", "tags", "vendor_id", "endpoints", "status", "sync_official", "name_rule", "updated_time").Updates(mi).Error
+		if err := tx.Model(&Model{}).Where("id = ?", mi.Id).
+			Select("model_name", "description", "icon", "tags", "vendor_id", "endpoints", "status", "sync_official", "name_rule", "updated_time").Updates(mi).Error; err != nil {
+			return err
+		}
+		specs := mi.ExtractSpecs()
+		var deletes []string
+		if prev.ModelName != "" && prev.ModelName != mi.ModelName {
+			deletes = append(deletes, prev.ModelName)
+		}
+		// Only write option row when specs are non-empty or an existing spec record needs clearing/renaming.
+		_, hadPrev := GetModelSpecs(prev.ModelName)
+		_, hadCur := GetModelSpecs(mi.ModelName)
+		if !specs.IsEmpty() || hadPrev || hadCur {
+			nextSpecs, specErr := mutateModelSpecsTx(tx, map[string]ModelSpecs{mi.ModelName: specs}, deletes)
+			if specErr != nil {
+				return specErr
+			}
+			publishedSpecs = nextSpecs
+		}
+		return nil
 	})
+	if err == nil && publishedSpecs != nil {
+		publishModelSpecsCache(publishedSpecs)
+	}
+	return err
 }
 
 func (mi *Model) Delete() error {
@@ -301,6 +352,7 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 	}
 	sort.Ints(modelIDs)
 	names := make(map[string]struct{}, len(modelIDs))
+	var publishedSpecs map[string]ModelSpecs
 	deleteRecords := func(tx *gorm.DB) error {
 		var records []Model
 		if err := lockForUpdate(tx).Where("id IN ?", modelIDs).Order("id").Find(&records).Error; err != nil {
@@ -346,6 +398,19 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 		if err := tx.Where("id IN ?", modelIDs).Delete(&Model{}).Error; err != nil {
 			return err
 		}
+		deleteNames := make([]string, 0, len(names))
+		for name := range names {
+			if _, hasSpecs := GetModelSpecs(name); hasSpecs {
+				deleteNames = append(deleteNames, name)
+			}
+		}
+		if len(deleteNames) > 0 {
+			nextSpecs, specErr := mutateModelSpecsTx(tx, nil, deleteNames)
+			if specErr != nil {
+				return specErr
+			}
+			publishedSpecs = nextSpecs
+		}
 		result.DeletedCount = len(records)
 		return nil
 	}
@@ -375,6 +440,9 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 	}
 	if err != nil {
 		return ModelDeleteResult{}, err
+	}
+	if publishedSpecs != nil {
+		publishModelSpecsCache(publishedSpecs)
 	}
 	if removePricing {
 		// The other path bumps in metadataTransaction.

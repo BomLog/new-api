@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import type { TokenUnit } from './types'
+import type { ModelCapability, TokenUnit } from './types'
 
 // ----------------------------------------------------------------------------
 // Pricing Constants
@@ -120,6 +120,74 @@ export function getEndpointTypeLabels(
   }
 }
 
+/** Context length threshold filter options */
+export const CONTEXT_LENGTH_FILTERS = {
+  ALL: 'all',
+  CTX_32K: '32k',
+  CTX_128K: '128k',
+  CTX_200K: '200k',
+  CTX_1M: '1m',
+} as const
+
+export type ContextLengthFilterOption =
+  (typeof CONTEXT_LENGTH_FILTERS)[keyof typeof CONTEXT_LENGTH_FILTERS]
+
+export const CONTEXT_LENGTH_THRESHOLDS: Record<
+  Exclude<ContextLengthFilterOption, 'all'>,
+  number
+> = {
+  '32k': 32_000,
+  '128k': 128_000,
+  '200k': 200_000,
+  '1m': 1_000_000,
+}
+
+export function getContextLengthFilterLabels(
+  t: TFunction
+): Record<ContextLengthFilterOption, string> {
+  return {
+    [CONTEXT_LENGTH_FILTERS.ALL]: t('All Context'),
+    [CONTEXT_LENGTH_FILTERS.CTX_32K]: '≥ 32K',
+    [CONTEXT_LENGTH_FILTERS.CTX_128K]: '≥ 128K',
+    [CONTEXT_LENGTH_FILTERS.CTX_200K]: '≥ 200K',
+    [CONTEXT_LENGTH_FILTERS.CTX_1M]: '≥ 1M',
+  }
+}
+
+export const CAPABILITY_PRIORITY_ORDER: readonly ModelCapability[] = [
+  'reasoning',
+  'vision',
+  'function_calling',
+  'tools',
+  'web_search',
+  'structured_output',
+  'json_mode',
+  'caching',
+  'code_interpreter',
+  'embeddings',
+  'streaming',
+  'system_prompt',
+]
+
+export function getCapabilityFilterLabels(
+  t: TFunction
+): Record<ModelCapability, string> {
+  return {
+    function_calling: t('Function calling'),
+    streaming: t('Streaming'),
+    vision: t('Vision'),
+    json_mode: t('JSON mode'),
+    structured_output: t('Structured output'),
+    reasoning: t('Reasoning'),
+    tools: t('Tools'),
+    system_prompt: t('System prompt'),
+    web_search: t('Web search'),
+    code_interpreter: t('Code interpreter'),
+    caching: t('Prompt caching'),
+    embeddings: t('Embeddings'),
+  }
+}
+
 /** Filter section keys */
 export const FILTER_SECTIONS = {
   PRICING_TYPE: 'pricingType',
@@ -127,6 +195,8 @@ export const FILTER_SECTIONS = {
   VENDOR: 'vendor',
   GROUP: 'group',
   TAG: 'tag',
+  CAPABILITY: 'capability',
+  CONTEXT_LENGTH: 'minContext',
 } as const
 
 /** Maximum number of tags to display in model row */

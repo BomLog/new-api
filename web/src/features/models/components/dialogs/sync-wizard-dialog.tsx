@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,6 +26,7 @@ import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -37,17 +39,25 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { formatContextLengthBadge } from '@/features/keys/lib/model-vendor-icons'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
 
 import { previewUpstreamDiff, syncUpstream } from '../../api'
-import { getSyncLocaleOptions } from '../../constants'
+import {
+  getMetadataSourceLabel,
+  getSyncLocaleOptions,
+  getSyncSourceOptions,
+} from '../../constants'
 import type {
   MetadataSyncCandidate,
   MetadataSyncField,
   MetadataSyncPreview,
+  MetadataSyncRequest,
   MetadataSyncSelection,
+  ModelSpecs,
   SyncLocale,
+  SyncSource,
 } from '../../types'
 
 const FIELD_LABELS: Record<MetadataSyncField, string> = {
@@ -58,6 +68,7 @@ const FIELD_LABELS: Record<MetadataSyncField, string> = {
   endpoints: 'Custom endpoints',
   name_rule: 'Match Type',
   status: 'Model square visibility',
+  specs: 'Technical specs',
 }
 const REASON_LABELS = {
   create: 'New metadata',
@@ -85,6 +96,7 @@ export function SyncWizardDialog(props: {
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const [source, setSource] = useState<SyncSource>('auto')
   const [locale, setLocale] = useState<SyncLocale>('zh')
   const [preview, setPreview] = useState<MetadataSyncPreview | null>(null)
   const [scope, setScope] = useState('site')
@@ -103,7 +115,7 @@ export function SyncWizardDialog(props: {
       setPage(0)
     },
     mutationFn: async () => {
-      const response = await previewUpstreamDiff({ locale })
+      const response = await previewUpstreamDiff({ locale, source })
       if (!response.success || !response.data) {
         throw createServerError(response, t('Failed to preview metadata'))
       }
@@ -118,11 +130,15 @@ export function SyncWizardDialog(props: {
   const apply = useMutation({
     mutationFn: async (selections: MetadataSyncSelection[]) => {
       if (!preview) throw new Error(t('Preview metadata first'))
-      const response = await syncUpstream({
+      const payload: MetadataSyncRequest = {
         locale: preview.source.locale,
         source_version: preview.source.version,
         selections,
-      })
+      }
+      if (preview.source.source) {
+        payload.source = preview.source.source
+      }
+      const response = await syncUpstream(payload)
       if (!response.success || !response.data) {
         throw createServerError(response, t('Metadata sync failed'))
       }
@@ -299,7 +315,10 @@ export function SyncWizardDialog(props: {
     }
     return ''
   }
-  const display = (field: MetadataSyncField, value: string | number) => {
+  const display = (
+    field: MetadataSyncField,
+    value: string | number | ModelSpecs | null | undefined
+  ) => {
     if (field === 'status') {
       return value === 1 ? t('Shown') : t('Not shown')
     }
@@ -308,6 +327,37 @@ export function SyncWizardDialog(props: {
         [t('Exact'), t('Prefix'), t('Contains'), t('Suffix')][Number(value)] ??
         String(value)
       )
+    }
+    if (field === 'specs') {
+      if (!value || typeof value !== 'object') return '—'
+      const lines: string[] = []
+      const ctx = formatContextLengthBadge(value.context_length)
+      if (ctx) lines.push(`${t('Context length')}: ${ctx}`)
+      const out = formatContextLengthBadge(value.max_output_tokens)
+      if (out) lines.push(`${t('Max output tokens')}: ${out}`)
+      if (value.knowledge_cutoff) {
+        lines.push(`${t('Knowledge cutoff')}: ${value.knowledge_cutoff}`)
+      }
+      if (value.release_date) {
+        lines.push(`${t('Release date')}: ${value.release_date}`)
+      }
+      if (value.parameter_count) {
+        lines.push(`${t('Parameter count')}: ${value.parameter_count}`)
+      }
+      if (value.input_modalities?.length) {
+        lines.push(
+          `${t('Input modalities')}: ${value.input_modalities.join(', ')}`
+        )
+      }
+      if (value.output_modalities?.length) {
+        lines.push(
+          `${t('Output modalities')}: ${value.output_modalities.join(', ')}`
+        )
+      }
+      if (value.capabilities?.length) {
+        lines.push(`${t('Capabilities')}: ${value.capabilities.join(', ')}`)
+      }
+      return lines.length > 0 ? lines.join('\n') : '—'
     }
     return String(value || '—')
   }
@@ -400,6 +450,38 @@ export function SyncWizardDialog(props: {
         <div className='space-y-4'>
           <div className='flex flex-wrap items-end gap-3'>
             <div className='space-y-1'>
+              <Label>{t('Metadata source')}</Label>
+              <Select
+                value={source}
+                disabled={busy}
+                items={getSyncSourceOptions(t).map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+                onValueChange={(value) => {
+                  if (value) setSource(value as SyncSource)
+                  setPreview(null)
+                  setSelection({})
+                  setPage(0)
+                  load.reset()
+                }}
+              >
+                <SelectTrigger
+                  className='w-64'
+                  aria-label={t('Metadata source')}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {getSyncSourceOptions(t).map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='space-y-1'>
               <Label>{t('Metadata language')}</Label>
               <Select
                 value={locale}
@@ -450,12 +532,39 @@ export function SyncWizardDialog(props: {
           {preview && (
             <>
               <div className='text-muted-foreground space-y-1 text-xs break-all'>
-                <p>
-                  {t('Models source')}: {preview.source.models_url}
-                </p>
-                <p>
-                  {t('Vendors source')}: {preview.source.vendors_url}
-                </p>
+                {preview.source.source_statuses &&
+                preview.source.source_statuses.length > 0 ? (
+                  <div className='flex flex-wrap items-center gap-1.5'>
+                    <span className='font-medium'>{t('Data sources')}:</span>
+                    {preview.source.source_statuses.map((st) => (
+                      <Badge
+                        key={st.source}
+                        variant={st.status === 'ok' ? 'secondary' : 'outline'}
+                        className='gap-1 font-normal'
+                        title={st.error || undefined}
+                      >
+                        {st.status === 'ok' ? (
+                          <CheckCircle2 className='h-3 w-3 text-emerald-600 dark:text-emerald-400' />
+                        ) : (
+                          <AlertTriangle className='h-3 w-3 text-amber-500' />
+                        )}
+                        <span>{getMetadataSourceLabel(t, st.source)}</span>
+                        {st.status === 'ok' && st.count > 0 && (
+                          <span>({st.count})</span>
+                        )}
+                      </Badge>
+                    ))}
+                  </div>
+                ) : (
+                  <>
+                    <p>
+                      {t('Models source')}: {preview.source.models_url}
+                    </p>
+                    <p>
+                      {t('Vendors source')}: {preview.source.vendors_url}
+                    </p>
+                  </>
+                )}
                 <p>
                   {t('Metadata language')}: {preview.source.locale}
                 </p>
@@ -596,6 +705,7 @@ export function SyncWizardDialog(props: {
                           disabled={busy}
                           aria-label={t('Select {{name}}', {
                             name: item.model_name,
+                            interpolation: { escapeValue: false },
                           })}
                           onCheckedChange={(checked) =>
                             chooseModels([item], Boolean(checked))
@@ -609,9 +719,30 @@ export function SyncWizardDialog(props: {
                     id: 'name',
                     header: t('Model'),
                     cell: (item) => (
-                      <span className='block max-w-64 font-mono text-sm break-all whitespace-normal'>
-                        {item.model_name}
-                      </span>
+                      <div className='max-w-64 space-y-0.5'>
+                        <span className='block font-mono text-sm break-all whitespace-normal'>
+                          {item.model_name}
+                        </span>
+                        {(item.matched_source || item.matched_from) && (
+                          <div className='text-muted-foreground flex flex-wrap items-center gap-1.5 text-[11px]'>
+                            {item.matched_source && (
+                              <Badge
+                                variant='secondary'
+                                className='px-1.5 py-0 text-[10px] font-normal'
+                              >
+                                {getMetadataSourceLabel(t, item.matched_source)}
+                              </Badge>
+                            )}
+                            {item.matched_from && (
+                              <span className='truncate'>
+                                {t('Matched from {{source}}', {
+                                  source: item.matched_from,
+                                })}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     ),
                   },
                   {
@@ -716,6 +847,7 @@ export function SyncWizardDialog(props: {
                         aria-label={t('Apply {{field}} for {{name}}', {
                           field: t(FIELD_LABELS[field.field]),
                           name: item.model_name,
+                          interpolation: { escapeValue: false },
                         })}
                         checked={
                           item.kind === 'create' ||

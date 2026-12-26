@@ -169,6 +169,12 @@ func main() {
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
 
+	// Channel Health cooldown auto-recovery task (restores expired banned models & channels)
+	service.StartChannelHealthAutoBanTask()
+
+	// Channel Health scheduled text test task (runs configured interval/daily/one-time text probes)
+	controller.StartChannelHealthTextTestTask()
+
 	// Report this process as a system instance so the System Info page can show
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()

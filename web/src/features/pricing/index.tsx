@@ -64,6 +64,8 @@ export function Pricing() {
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
+    capabilityFilter,
+    minContextFilter,
     tokenUnit,
     viewMode,
     showRechargePrice,
@@ -74,6 +76,8 @@ export function Pricing() {
     setQuotaTypeFilter,
     setEndpointTypeFilter,
     setTagFilter,
+    setCapabilityFilter,
+    setMinContextFilter,
     setTokenUnit,
     setViewMode,
     setShowRechargePrice,
@@ -81,6 +85,7 @@ export function Pricing() {
     hasActiveFilters,
     activeFilterCount,
     availableTags,
+    availableCapabilities,
     clearFilters,
     clearSearch,
   } = useFilters(models || [], modelOrder)
@@ -216,15 +221,20 @@ export function Pricing() {
               vendorFilter={vendorFilter}
               groupFilter={groupFilter}
               tagFilter={tagFilter}
+              capabilityFilter={capabilityFilter}
+              minContextFilter={minContextFilter}
               onQuotaTypeChange={setQuotaTypeFilter}
               onEndpointTypeChange={setEndpointTypeFilter}
               onVendorChange={setVendorFilter}
               onGroupChange={setGroupFilter}
               onTagChange={setTagFilter}
+              onCapabilityChange={setCapabilityFilter}
+              onMinContextChange={setMinContextFilter}
               vendors={vendors || []}
               groups={availableGroups}
               groupRatios={groupRatio}
               tags={availableTags}
+              capabilities={availableCapabilities}
               models={models || []}
               hasActiveFilters={hasActiveFilters}
               onClearFilters={clearFilters}
@@ -248,15 +258,20 @@ export function Pricing() {
                 vendorFilter={vendorFilter}
                 groupFilter={groupFilter}
                 tagFilter={tagFilter}
+                capabilityFilter={capabilityFilter}
+                minContextFilter={minContextFilter}
                 onQuotaTypeChange={setQuotaTypeFilter}
                 onEndpointTypeChange={setEndpointTypeFilter}
                 onVendorChange={setVendorFilter}
                 onGroupChange={setGroupFilter}
                 onTagChange={setTagFilter}
+                onCapabilityChange={setCapabilityFilter}
+                onMinContextChange={setMinContextFilter}
                 vendors={vendors || []}
                 groups={availableGroups}
                 groupRatios={groupRatio}
                 tags={availableTags}
+                capabilities={availableCapabilities}
                 models={models || []}
                 hasActiveFilters={hasActiveFilters}
                 activeFilterCount={activeFilterCount}

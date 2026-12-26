@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Plus, Search } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Plus, Search, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -133,9 +133,15 @@ export function MissingModelsDialog({
       bodyClassName='space-y-4'
       initialFocus={!isMobile}
       footer={
-        <Button variant='outline' onClick={() => setOpen('sync-wizard')}>
-          {t('Sync missing metadata')}
-        </Button>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Button variant='outline' onClick={() => setOpen('sync-wizard')}>
+            {t('Sync missing metadata')}
+          </Button>
+          <Button onClick={() => setOpen('smart-enrich')}>
+            <Sparkles className='h-4 w-4' />
+            {t('Smart enrich')}
+          </Button>
+        </div>
       }
     >
       {isLoading && <LoadingState />}

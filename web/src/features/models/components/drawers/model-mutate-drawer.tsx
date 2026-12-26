@@ -18,8 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -64,15 +65,26 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ModelPricingPanel } from '@/features/model-pricing/model-pricing-panel'
+import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
   createServerError,
   getServerErrorMessage,
 } from '@/lib/server-error-message'
 
-import { createModel, updateModel, getModel, getVendors } from '../../api'
-import { getNameRuleOptions, ENDPOINT_TEMPLATES } from '../../constants'
-import { modelsQueryKeys, vendorsQueryKeys } from '../../lib'
+import {
+  createModel,
+  enrichMissingModels,
+  updateModel,
+  getModel,
+  getVendors,
+} from '../../api'
+import {
+  getMetadataSourceLabel,
+  getNameRuleOptions,
+  ENDPOINT_TEMPLATES,
+} from '../../constants'
+import { modelsQueryKeys, parseModelTags, vendorsQueryKeys } from '../../lib'
 import {
   modelFormSchema,
   MODEL_FORM_DEFAULT_VALUES,
@@ -80,8 +92,16 @@ import {
   transformFormDataToModelPayload,
   type ModelFormValues,
 } from '../../lib/model-form'
-import type { Model } from '../../types'
+import type { Model, SyncLocale } from '../../types'
 import { ModelConnections } from '../model-connections'
+import { ModelSpecsSection } from './model-specs-section'
+
+function resolveSyncLocale(language: string): SyncLocale {
+  const normalized = language.toLowerCase()
+  if (normalized.startsWith('ja')) return 'ja'
+  if (normalized.startsWith('en')) return 'en'
+  return 'zh'
+}
 
 export function ModelMutateDrawer(props: {
   open: boolean
@@ -89,7 +109,7 @@ export function ModelMutateDrawer(props: {
   currentRow?: Model | null
   initialSection?: 'metadata' | 'pricing'
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const [createdModel, setCreatedModel] = useState<{
     source: Model | null | undefined
@@ -113,6 +133,23 @@ export function ModelMutateDrawer(props: {
     null
   )
   const [closeConfirm, setCloseConfirm] = useState(false)
+  const sessionKey = props.open
+    ? `${props.initialSection ?? 'metadata'}:${props.currentRow?.id ?? ''}:${props.currentRow?.model_name ?? ''}`
+    : 'closed'
+  const [prevSessionKey, setPrevSessionKey] = useState(sessionKey)
+  if (prevSessionKey !== sessionKey) {
+    setPrevSessionKey(sessionKey)
+    if (props.open) {
+      setSection(props.initialSection ?? 'metadata')
+      setPricingVisited(props.initialSection === 'pricing')
+      setPricingName('')
+      setPricingDirty(false)
+      setPendingPricingName(null)
+      setCloseConfirm(false)
+    } else {
+      setCreatedModel(null)
+    }
+  }
   const loadedKey = useRef('')
   const form = useForm({
     resolver: zodResolver(modelFormSchema),
@@ -125,9 +162,10 @@ export function ModelMutateDrawer(props: {
     enabled: props.open,
   })
   const vendors = vendorsQuery.data?.data?.items ?? []
-  const selectedVendor = vendors.find(
-    (vendor) => vendor.id === form.watch('vendor_id')
-  )
+  const watchedVendorId = useWatch({ control: form.control, name: 'vendor_id' })
+  const watchedModelName =
+    useWatch({ control: form.control, name: 'model_name' })?.trim() ?? ''
+  const selectedVendor = vendors.find((vendor) => vendor.id === watchedVendorId)
   const modelQuery = useQuery({
     queryKey: modelsQueryKeys.detail(currentRow?.id ?? 0),
     queryFn: async () => {
@@ -143,24 +181,8 @@ export function ModelMutateDrawer(props: {
   const savedModel = modelQuery.data ?? currentRow
 
   useEffect(() => {
-    if (!props.open) return
-    setSection(props.initialSection ?? 'metadata')
-    setPricingVisited(props.initialSection === 'pricing')
-    setPricingName('')
-    setPricingDirty(false)
-    setPendingPricingName(null)
-    setCloseConfirm(false)
-  }, [
-    props.open,
-    props.initialSection,
-    props.currentRow?.id,
-    props.currentRow?.model_name,
-  ])
-
-  useEffect(() => {
     if (!props.open) {
       form.reset(MODEL_FORM_DEFAULT_VALUES)
-      setCreatedModel(null)
       loadedKey.current = ''
       return
     }
@@ -223,6 +245,99 @@ export function ModelMutateDrawer(props: {
     },
   })
   const isSubmitting = save.isPending
+
+  const autoFill = useMutation({
+    mutationFn: async (modelName: string) => {
+      const response = await enrichMissingModels({
+        source: 'auto',
+        locale: resolveSyncLocale(i18n.resolvedLanguage || i18n.language),
+        dry_run: true,
+        only_fill_empty: false,
+        model_names: [modelName],
+      })
+      if (!response.success || !response.data) {
+        throw createServerError(response, t('Failed to auto-fill metadata'))
+      }
+      return response.data
+    },
+    onSuccess: (data) => {
+      const item = data.items[0]
+      if (!item || item.action === 'unmatched') {
+        toast.info(t('No matching catalog metadata found for this model'))
+        return
+      }
+      const vals = item.values
+      if (vals.description) {
+        form.setValue('description', vals.description, { shouldDirty: true })
+      }
+      if (vals.icon) {
+        form.setValue('icon', vals.icon, { shouldDirty: true })
+      }
+      if (vals.tags) {
+        form.setValue('tags', parseModelTags(vals.tags), { shouldDirty: true })
+      }
+      if (vals.endpoints) {
+        form.setValue('endpoints', vals.endpoints, { shouldDirty: true })
+      }
+      if (vals.vendor) {
+        const matchedVendor = vendors.find(
+          (v) => v.name.toLowerCase() === vals.vendor.toLowerCase()
+        )
+        if (matchedVendor) {
+          form.setValue('vendor_id', matchedVendor.id, { shouldDirty: true })
+        }
+      }
+      if (vals.specs) {
+        if (vals.specs.context_length) {
+          form.setValue('context_length', vals.specs.context_length, {
+            shouldDirty: true,
+          })
+        }
+        if (vals.specs.max_output_tokens) {
+          form.setValue('max_output_tokens', vals.specs.max_output_tokens, {
+            shouldDirty: true,
+          })
+        }
+        if (vals.specs.knowledge_cutoff) {
+          form.setValue('knowledge_cutoff', vals.specs.knowledge_cutoff, {
+            shouldDirty: true,
+          })
+        }
+        if (vals.specs.release_date) {
+          form.setValue('release_date', vals.specs.release_date, {
+            shouldDirty: true,
+          })
+        }
+        if (vals.specs.parameter_count) {
+          form.setValue('parameter_count', vals.specs.parameter_count, {
+            shouldDirty: true,
+          })
+        }
+        if (vals.specs.input_modalities?.length) {
+          form.setValue('input_modalities', vals.specs.input_modalities, {
+            shouldDirty: true,
+          })
+        }
+        if (vals.specs.output_modalities?.length) {
+          form.setValue('output_modalities', vals.specs.output_modalities, {
+            shouldDirty: true,
+          })
+        }
+        if (vals.specs.capabilities?.length) {
+          form.setValue('capabilities', vals.specs.capabilities, {
+            shouldDirty: true,
+          })
+        }
+      }
+      toast.success(
+        t('Auto-filled metadata from {{source}}', {
+          source: getMetadataSourceLabel(t, item.matched_source),
+        })
+      )
+    },
+    onError: (error) => handleServerError(error),
+  })
+
   const handleFillEndpointTemplate = (key: string) => {
     const template = ENDPOINT_TEMPLATES[key]
     if (template) {
@@ -308,9 +423,23 @@ export function ModelMutateDrawer(props: {
                   >
                     {/* Basic Information */}
                     <SideDrawerSection>
-                      <h3 className='text-sm font-semibold'>
-                        {t('Basic Information')}
-                      </h3>
+                      <div className='flex flex-wrap items-center justify-between gap-2'>
+                        <h3 className='text-sm font-semibold'>
+                          {t('Basic Information')}
+                        </h3>
+                        <Button
+                          type='button'
+                          variant='outline'
+                          size='xs'
+                          disabled={!watchedModelName || autoFill.isPending}
+                          onClick={() => autoFill.mutate(watchedModelName)}
+                        >
+                          <Sparkles className='h-3.5 w-3.5' />
+                          {autoFill.isPending
+                            ? t('Auto-filling...')
+                            : t('Smart Auto-Fill')}
+                        </Button>
+                      </div>
 
                       <FormField
                         control={form.control}
@@ -327,8 +456,8 @@ export function ModelMutateDrawer(props: {
                             <FormDescription>
                               {t('The unique identifier for this model')}
                               {isEditing &&
-                                form.watch('model_name') !==
-                                  currentRow?.model_name && (
+                                watchedModelName !==
+                                  (currentRow?.model_name ?? '').trim() && (
                                   <span className='text-warning mt-1 block'>
                                     {t(
                                       'Renaming metadata does not rename channel models or move pricing. Existing prices stay with the original model name.'
@@ -428,6 +557,9 @@ export function ModelMutateDrawer(props: {
                         )}
                       />
                     </SideDrawerSection>
+
+                    {/* Specifications & Capabilities */}
+                    <ModelSpecsSection form={form} />
 
                     {/* Matching Configuration */}
                     <SideDrawerSection>

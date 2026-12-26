@@ -31,14 +31,19 @@ import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
 import {
+  CAPABILITY_PRIORITY_ORDER,
+  CONTEXT_LENGTH_FILTERS,
+  CONTEXT_LENGTH_THRESHOLDS,
   ENDPOINT_TYPES,
   FILTER_ALL,
   QUOTA_TYPES,
+  getCapabilityFilterLabels,
+  getContextLengthFilterLabels,
   getEndpointTypeLabels,
   getQuotaTypeLabels,
 } from '../constants'
 import { getModelQuotaType, parseTags } from '../lib/filters'
-import type { PricingModel, PricingVendor } from '../types'
+import type { ModelCapability, PricingModel, PricingVendor } from '../types'
 
 type FilterOption = {
   value: string
@@ -61,15 +66,20 @@ export interface PricingSidebarProps {
   vendorFilter: string
   groupFilter: string
   tagFilter: string
+  capabilityFilter?: string
+  minContextFilter?: string
   onQuotaTypeChange: (value: string) => void
   onEndpointTypeChange: (value: string) => void
   onVendorChange: (value: string) => void
   onGroupChange: (value: string) => void
   onTagChange: (value: string) => void
+  onCapabilityChange?: (value: string) => void
+  onMinContextChange?: (value: string) => void
   vendors: PricingVendor[]
   groups: string[]
   groupRatios?: Record<string, number>
   tags: string[]
+  capabilities?: ModelCapability[]
   models: PricingModel[]
   hasActiveFilters: boolean
   onClearFilters: () => void
@@ -155,6 +165,9 @@ export const PricingSidebar = memo(function PricingSidebar(
     const vendors = new Map<string, number>()
     const tags = new Map<string, number>()
     const endpoints = new Map<string, number>()
+    const capabilities = new Map<string, number>()
+    const contextCounts = { '32k': 0, '128k': 0, '200k': 0, '1m': 0 }
+    let hasContextData = false
     const quotas = { token: 0, request: 0, task: 0 }
     for (const model of props.models) {
       if (model.vendor_name) {
@@ -171,13 +184,42 @@ export const PricingSidebar = memo(function PricingSidebar(
       for (const endpoint of new Set(model.supported_endpoint_types ?? [])) {
         endpoints.set(endpoint, (endpoints.get(endpoint) ?? 0) + 1)
       }
+      for (const cap of new Set(model.capabilities ?? [])) {
+        capabilities.set(cap, (capabilities.get(cap) ?? 0) + 1)
+      }
+      const ctx = model.context_length ?? 0
+      if (ctx > 0) {
+        hasContextData = true
+        if (ctx >= CONTEXT_LENGTH_THRESHOLDS['32k']) contextCounts['32k']++
+        if (ctx >= CONTEXT_LENGTH_THRESHOLDS['128k']) contextCounts['128k']++
+        if (ctx >= CONTEXT_LENGTH_THRESHOLDS['200k']) contextCounts['200k']++
+        if (ctx >= CONTEXT_LENGTH_THRESHOLDS['1m']) contextCounts['1m']++
+      }
       const quotaType = getModelQuotaType(model)
       if (quotaType) quotas[quotaType]++
     }
-    return { vendors, tags, endpoints, quotas }
+    return {
+      vendors,
+      tags,
+      endpoints,
+      capabilities,
+      contextCounts,
+      hasContextData,
+      quotas,
+    }
   }, [props.models])
   const quotaTypeLabels = getQuotaTypeLabels(t)
   const endpointTypeLabels = getEndpointTypeLabels(t)
+  const capabilityLabels = getCapabilityFilterLabels(t)
+  const contextLabels = getContextLengthFilterLabels(t)
+  const availableCapabilities = useMemo(
+    () =>
+      props.capabilities ??
+      CAPABILITY_PRIORITY_ORDER.filter(
+        (cap) => (counts.capabilities.get(cap) ?? 0) > 0
+      ),
+    [props.capabilities, counts.capabilities]
+  )
 
   const vendorOptions: FilterOption[] = [
     {
@@ -258,6 +300,47 @@ export const PricingSidebar = memo(function PricingSidebar(
       })),
   ]
 
+  const capabilityOptions: FilterOption[] = [
+    {
+      value: FILTER_ALL,
+      label: t('All Capabilities'),
+      count: props.models.length,
+    },
+    ...availableCapabilities.map((cap) => ({
+      value: cap,
+      label: capabilityLabels[cap] ?? cap,
+      count: counts.capabilities.get(cap) ?? 0,
+    })),
+  ]
+
+  const contextOptions: FilterOption[] = [
+    {
+      value: CONTEXT_LENGTH_FILTERS.ALL,
+      label: contextLabels[CONTEXT_LENGTH_FILTERS.ALL],
+      count: props.models.length,
+    },
+    {
+      value: CONTEXT_LENGTH_FILTERS.CTX_32K,
+      label: contextLabels[CONTEXT_LENGTH_FILTERS.CTX_32K],
+      count: counts.contextCounts['32k'],
+    },
+    {
+      value: CONTEXT_LENGTH_FILTERS.CTX_128K,
+      label: contextLabels[CONTEXT_LENGTH_FILTERS.CTX_128K],
+      count: counts.contextCounts['128k'],
+    },
+    {
+      value: CONTEXT_LENGTH_FILTERS.CTX_200K,
+      label: contextLabels[CONTEXT_LENGTH_FILTERS.CTX_200K],
+      count: counts.contextCounts['200k'],
+    },
+    {
+      value: CONTEXT_LENGTH_FILTERS.CTX_1M,
+      label: contextLabels[CONTEXT_LENGTH_FILTERS.CTX_1M],
+      count: counts.contextCounts['1m'],
+    },
+  ]
+
   return (
     <aside className={cn('bg-card rounded-xl border p-3', props.className)}>
       <div className='mb-2.5 flex items-center justify-between gap-2'>
@@ -299,6 +382,22 @@ export const PricingSidebar = memo(function PricingSidebar(
           options={vendorOptions}
           onChange={props.onVendorChange}
         />
+        {availableCapabilities.length > 0 && props.onCapabilityChange && (
+          <FilterSection
+            title={t('Capabilities')}
+            value={props.capabilityFilter ?? FILTER_ALL}
+            options={capabilityOptions}
+            onChange={props.onCapabilityChange}
+          />
+        )}
+        {counts.hasContextData && props.onMinContextChange && (
+          <FilterSection
+            title={t('Context length')}
+            value={props.minContextFilter ?? CONTEXT_LENGTH_FILTERS.ALL}
+            options={contextOptions}
+            onChange={props.onMinContextChange}
+          />
+        )}
         <FilterSection
           title={t('Model Tags')}
           value={props.tagFilter}

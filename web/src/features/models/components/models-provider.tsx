@@ -41,6 +41,7 @@ type DialogType =
   | 'update-vendor'
   | 'missing-models'
   | 'sync-wizard'
+  | 'smart-enrich'
   | 'prefill-groups'
   | 'model-square-order'
   | 'description'
@@ -91,7 +92,7 @@ export function ModelsProvider({ children }: { children: React.ReactNode }) {
     source: SyncSource
   }>({
     locale: 'zh',
-    source: 'official',
+    source: 'auto',
   })
   const [tabCategory, setTabCategory] = useState<ModelTabCategory>('metadata')
 

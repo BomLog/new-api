@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	channelhealth "github.com/QuantumNous/new-api/pkg/channel_health"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
@@ -229,6 +230,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.
+		attemptStart := time.Now()
 		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
 		finishChannelActivity := markChannelUserRequestStart(channel.Id)
 		func() {
@@ -247,6 +249,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		finishReply()
 
 		if newAPIError == nil {
+			if channelhealth.RecordRelayAttempt(c.Request.Context(), channel.Id, relayInfo, attemptStart, nil, common.UpstreamAddresses(c)...) {
+				modelName := strings.TrimSpace(relayInfo.OriginModelName)
+				if modelName == "" && relayInfo.HasChannelMeta() {
+					modelName = strings.TrimSpace(relayInfo.UpstreamModelName)
+				}
+				service.EvaluateChannelHealthAutoBanAsync(channel.Id, modelName)
+			}
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
 			return
@@ -254,6 +263,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
+		if channelhealth.RecordRelayAttempt(c.Request.Context(), channel.Id, relayInfo, attemptStart, newAPIError, common.UpstreamAddresses(c)...) {
+			modelName := strings.TrimSpace(relayInfo.OriginModelName)
+			if modelName == "" && relayInfo.HasChannelMeta() {
+				modelName = strings.TrimSpace(relayInfo.UpstreamModelName)
+			}
+			service.EvaluateChannelHealthAutoBanAsync(channel.Id, modelName)
+		}
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)

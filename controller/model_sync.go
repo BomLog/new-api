@@ -230,10 +230,12 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 }
 
 type metadataSyncSource struct {
-	Locale     string `json:"locale"`
-	ModelsURL  string `json:"models_url"`
-	VendorsURL string `json:"vendors_url"`
-	Version    string `json:"version"`
+	Source         string                 `json:"source,omitempty"`
+	Locale         string                 `json:"locale"`
+	ModelsURL      string                 `json:"models_url,omitempty"`
+	VendorsURL     string                 `json:"vendors_url,omitempty"`
+	Version        string                 `json:"version"`
+	SourceStatuses []metadataSourceStatus `json:"source_statuses,omitempty"`
 }
 
 type metadataSyncField struct {
@@ -250,24 +252,21 @@ type metadataSyncCandidate struct {
 	Fields         []metadataSyncField   `json:"fields"`
 	Upstream       *model.MetadataValues `json:"upstream,omitempty"`
 	VendorToCreate string                `json:"vendor_to_create,omitempty"`
+	MatchedSource  string                `json:"matched_source,omitempty"`
+	MatchedFrom    string                `json:"matched_from,omitempty"`
 }
 
-func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, map[string]model.MetadataValues, map[string]model.Vendor, error) {
-	resolved, valid := normalizeLocale(locale)
-	if !valid {
-		return metadataSyncSource{}, nil, nil, errors.New("unsupported metadata language")
-	}
+func fetchOfficialCatalog(ctx context.Context, resolved string) (metadataSyncSource, map[string]model.MetadataValues, map[string]model.Vendor, error) {
 	modelsURL, vendorsURL := getUpstreamURLs(resolved)
 	source := metadataSyncSource{Locale: resolved, ModelsURL: modelsURL, VendorsURL: vendorsURL}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 15))*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 15))*time.Second)
 	defer cancel()
 	var modelsEnv upstreamEnvelope[upstreamModel]
 	var vendorsEnv upstreamEnvelope[upstreamVendor]
 	var modelsErr, vendorsErr error
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); modelsErr = fetchJSON(ctx, modelsURL, &modelsEnv) }()
-	go func() { defer wg.Done(); vendorsErr = fetchJSON(ctx, vendorsURL, &vendorsEnv) }()
+	wg.Go(func() { modelsErr = fetchJSON(reqCtx, modelsURL, &modelsEnv) })
+	wg.Go(func() { vendorsErr = fetchJSON(reqCtx, vendorsURL, &vendorsEnv) })
 	wg.Wait()
 	if modelsErr != nil {
 		return source, nil, nil, fmt.Errorf("fetch models (%s, %s): %w", resolved, modelsURL, modelsErr)
@@ -315,7 +314,7 @@ func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, ma
 }
 
 func SyncUpstreamPreview(c *gin.Context) {
-	source, upstream, upstreamVendors, err := fetchMetadataCatalog(c, c.Query("locale"))
+	catalog, err := fetchMetadataCatalogBySource(c.Request.Context(), c.Query("source"), c.Query("locale"), syncSourceOfficial)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -340,7 +339,7 @@ func SyncUpstreamPreview(c *gin.Context) {
 		siteNames[name] = true
 		allNames[name] = true
 	}
-	for name := range upstream {
+	for name := range catalog.Models {
 		allNames[name] = true
 	}
 	names := make([]string, 0, len(allNames))
@@ -359,13 +358,18 @@ func SyncUpstreamPreview(c *gin.Context) {
 			candidate.Scope = "site"
 		}
 		local := locals[name]
-		up, found := upstream[name]
+		resolvedEntry, matchedFrom, found := catalog.Resolve(name, siteNames[name])
 		if !found {
 			candidate.Kind = "missing_upstream"
 			candidates = append(candidates, candidate)
 			continue
 		}
+		up := resolvedEntry.Values
 		candidate.Upstream = &up
+		candidate.MatchedSource = resolvedEntry.Source
+		if matchedFrom != "" && matchedFrom != name {
+			candidate.MatchedFrom = matchedFrom
+		}
 		var localVendor *model.Vendor
 		if local != nil {
 			localVendor = vendorByID[local.VendorID]
@@ -377,7 +381,7 @@ func SyncUpstreamPreview(c *gin.Context) {
 			continue
 		}
 		if up.Vendor != "" && model.FindMetadataVendor(vendors, up.Vendor) == nil {
-			if _, exists := upstreamVendors[up.Vendor]; !exists {
+			if _, exists := catalog.Vendors[up.Vendor]; !exists {
 				candidate.Kind = "missing_vendor"
 				candidates = append(candidates, candidate)
 				continue
@@ -385,9 +389,22 @@ func SyncUpstreamPreview(c *gin.Context) {
 			candidate.VendorToCreate = up.Vendor
 		}
 		localValues := model.MetadataValues{}
+		var localSpecs model.ModelSpecs
 		if local != nil {
 			candidate.Kind = "update"
-			localValues = model.MetadataValues{Description: local.Description, Icon: local.Icon, Tags: local.Tags, Endpoints: local.Endpoints, NameRule: local.NameRule, Status: local.Status}
+			localSpecs, _ = model.GetModelSpecs(name)
+			localValues = model.MetadataValues{
+				Description: local.Description,
+				Icon:        local.Icon,
+				Tags:        local.Tags,
+				Endpoints:   local.Endpoints,
+				NameRule:    local.NameRule,
+				Status:      local.Status,
+			}
+			if !localSpecs.IsEmpty() {
+				ls := localSpecs
+				localValues.Specs = &ls
+			}
 			if localVendor != nil {
 				localValues.Vendor = localVendor.Name
 			}
@@ -397,7 +414,35 @@ func SyncUpstreamPreview(c *gin.Context) {
 		var localFields, upFields map[string]any
 		_ = common.Unmarshal(localRaw, &localFields)
 		_ = common.Unmarshal(upRaw, &upFields)
+		upSpecs := model.NormalizeModelSpecs(derefSpecs(up.Specs))
 		for _, field := range model.MetadataSyncFields {
+			if field == "specs" {
+				if local == nil {
+					if !upSpecs.IsEmpty() {
+						candidate.Fields = append(candidate.Fields, metadataSyncField{
+							Field:    "specs",
+							Local:    nil,
+							Upstream: upSpecs,
+						})
+					}
+					continue
+				}
+				if !model.ModelSpecsEqual(localSpecs, upSpecs) {
+					var localOut, upOut any
+					if !localSpecs.IsEmpty() {
+						localOut = localSpecs
+					}
+					if !upSpecs.IsEmpty() {
+						upOut = upSpecs
+					}
+					candidate.Fields = append(candidate.Fields, metadataSyncField{
+						Field:    "specs",
+						Local:    localOut,
+						Upstream: upOut,
+					})
+				}
+				continue
+			}
 			if local == nil || localFields[field] != upFields[field] {
 				candidate.Fields = append(candidate.Fields, metadataSyncField{Field: field, Local: localFields[field], Upstream: upFields[field]})
 			}
@@ -407,11 +452,12 @@ func SyncUpstreamPreview(c *gin.Context) {
 		}
 		candidates = append(candidates, candidate)
 	}
-	common.ApiSuccess(c, gin.H{"source": source, "candidates": candidates})
+	common.ApiSuccess(c, gin.H{"source": catalog.Source, "candidates": candidates})
 }
 
 func SyncUpstreamModels(c *gin.Context) {
 	var request struct {
+		Source        string                        `json:"source"`
 		Locale        string                        `json:"locale"`
 		SourceVersion string                        `json:"source_version"`
 		Selections    []model.MetadataSyncSelection `json:"selections"`
@@ -420,25 +466,25 @@ func SyncUpstreamModels(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Preview and select metadata changes before applying"})
 		return
 	}
-	source, upstream, vendors, err := fetchMetadataCatalog(c, request.Locale)
+	catalog, err := fetchMetadataCatalogBySource(c.Request.Context(), request.Source, request.Locale, syncSourceOfficial)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if source.Version != request.SourceVersion {
+	if catalog.Source.Version != request.SourceVersion {
 		c.JSON(http.StatusConflict, gin.H{"success": false, "message": "Upstream metadata changed; preview again"})
 		return
 	}
 	updates := make([]model.MetadataSyncUpdate, 0, len(request.Selections))
 	for _, selection := range request.Selections {
-		values, exists := upstream[selection.ModelName]
+		entry, _, exists := catalog.Resolve(selection.ModelName, true)
 		if !exists {
 			c.JSON(http.StatusConflict, gin.H{"success": false, "message": "Selected upstream model is no longer available"})
 			return
 		}
-		updates = append(updates, model.MetadataSyncUpdate{MetadataSyncSelection: selection, Values: values})
+		updates = append(updates, model.MetadataSyncUpdate{MetadataSyncSelection: selection, Values: entry.Values})
 	}
-	result, err := model.ApplyMetadataSync(updates, vendors)
+	result, err := model.ApplyMetadataSync(updates, catalog.Vendors)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, model.ErrMetadataSyncConflict) {
@@ -447,6 +493,333 @@ func SyncUpstreamModels(c *gin.Context) {
 		c.JSON(status, gin.H{"success": false, "message": err.Error()})
 		return
 	}
-	recordManageAudit(c, "model.metadata.sync", map[string]any{"created_models": result.CreatedModels, "updated_models": result.UpdatedModels, "created_vendors": result.CreatedVendors})
+	recordManageAudit(c, "model.metadata.sync", map[string]any{
+		"source":          catalog.Source.Source,
+		"created_models":  result.CreatedModels,
+		"updated_models":  result.UpdatedModels,
+		"created_vendors": result.CreatedVendors,
+	})
 	common.ApiSuccess(c, result)
+}
+
+type enrichMissingRequest struct {
+	Source        string   `json:"source"`
+	Locale        string   `json:"locale"`
+	DryRun        bool     `json:"dry_run"`
+	OnlyFillEmpty *bool    `json:"only_fill_empty"`
+	ModelNames    []string `json:"model_names"`
+}
+
+type enrichPreviewItem struct {
+	ModelName      string               `json:"model_name"`
+	Action         string               `json:"action"` // "create" | "update" | "skip" | "unmatched"
+	MatchedSource  string               `json:"matched_source,omitempty"`
+	MatchedFrom    string               `json:"matched_from,omitempty"`
+	FilledFields   []string             `json:"filled_fields"`
+	VendorToCreate string               `json:"vendor_to_create,omitempty"`
+	Values         model.MetadataValues `json:"values"`
+}
+
+type enrichMissingResponse struct {
+	DryRun          bool                   `json:"dry_run"`
+	Source          string                 `json:"source"`
+	Locale          string                 `json:"locale"`
+	SourceStatuses  []metadataSourceStatus `json:"source_statuses,omitempty"`
+	CreatedModels   []string               `json:"created_models"`
+	UpdatedModels   []string               `json:"updated_models"`
+	CreatedVendors  []string               `json:"created_vendors"`
+	UnmatchedModels []string               `json:"unmatched_models"`
+	Items           []enrichPreviewItem    `json:"items"`
+}
+
+// EnrichMissingModelsMeta smartly enriches missing channel models and sparse
+// existing model metadata using multi-source aggregation + fuzzy matching +
+// local inference, preserving hand-edited fields when only_fill_empty is true.
+func EnrichMissingModelsMeta(c *gin.Context) {
+	var req enrichMissingRequest
+	if c.Request.Body != nil {
+		if err := common.DecodeJson(c.Request.Body, &req); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid request payload"})
+			return
+		}
+	}
+	onlyFillEmpty := true
+	if req.OnlyFillEmpty != nil {
+		onlyFillEmpty = *req.OnlyFillEmpty
+	}
+
+	catalog, err := fetchMetadataCatalogBySource(c.Request.Context(), req.Source, req.Locale, syncSourceAuto)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	locals, vendors, err := model.GetMetadataSyncState(model.DB)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	vendorByID := make(map[int]*model.Vendor, len(vendors))
+	for _, v := range vendors {
+		vendorByID[v.Id] = v
+	}
+
+	targetSet := make(map[string]struct{})
+	explicitTargets := len(req.ModelNames) > 0
+	if explicitTargets {
+		for _, raw := range req.ModelNames {
+			name := strings.TrimSpace(raw)
+			if name != "" {
+				targetSet[name] = struct{}{}
+			}
+		}
+	} else {
+		missing, err := model.GetMissingModels()
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		for _, name := range missing {
+			targetSet[name] = struct{}{}
+		}
+		if configured, cfgErr := model.GetConfiguredModelChannels(); cfgErr == nil {
+			for name := range configured {
+				targetSet[name] = struct{}{}
+			}
+		}
+		for name := range locals {
+			targetSet[name] = struct{}{}
+		}
+	}
+
+	targets := make([]string, 0, len(targetSet))
+	for name := range targetSet {
+		targets = append(targets, name)
+	}
+	sort.Strings(targets)
+
+	resp := enrichMissingResponse{
+		DryRun:          req.DryRun,
+		Source:          catalog.Source.Source,
+		Locale:          catalog.Source.Locale,
+		SourceStatuses:  catalog.Source.SourceStatuses,
+		CreatedModels:   []string{},
+		UpdatedModels:   []string{},
+		CreatedVendors:  []string{},
+		UnmatchedModels: []string{},
+		Items:           make([]enrichPreviewItem, 0, len(targets)),
+	}
+
+	updates := make([]model.MetadataSyncUpdate, 0, len(targets))
+	vendorsToCreateSet := make(map[string]struct{})
+
+	for _, name := range targets {
+		local := locals[name]
+		// Respect sync_official=0 during bulk enrichment (still allow explicit dry-run single-model form fill).
+		if local != nil && local.SyncOfficial == 0 && !(explicitTargets && req.DryRun) {
+			continue
+		}
+
+		entry, matchedFrom, found := catalog.Resolve(name, true)
+		if !found {
+			resp.UnmatchedModels = append(resp.UnmatchedModels, name)
+			resp.Items = append(resp.Items, enrichPreviewItem{
+				ModelName:    name,
+				Action:       "unmatched",
+				FilledFields: []string{},
+			})
+			continue
+		}
+
+		up := entry.Values
+		if up.Status == 0 {
+			up.Status = 1
+		}
+		if err := model.ValidateMetadataValues(up); err != nil {
+			up.Endpoints = inferDefaultEndpoints(name, up.Vendor)
+		}
+
+		var localVendor *model.Vendor
+		if local != nil {
+			localVendor = vendorByID[local.VendorID]
+		}
+		upSpecs := model.NormalizeModelSpecs(derefSpecs(up.Specs))
+
+		vendorToCreate := ""
+		if up.Vendor != "" && model.FindMetadataVendor(vendors, up.Vendor) == nil {
+			if _, exists := catalog.Vendors[up.Vendor]; exists {
+				vendorToCreate = up.Vendor
+			}
+		}
+
+		if local == nil {
+			filled := make([]string, 0, 6)
+			if strings.TrimSpace(up.Description) != "" {
+				filled = append(filled, "description")
+			}
+			if strings.TrimSpace(up.Icon) != "" {
+				filled = append(filled, "icon")
+			}
+			if strings.TrimSpace(up.Tags) != "" {
+				filled = append(filled, "tags")
+			}
+			if strings.TrimSpace(up.Vendor) != "" {
+				filled = append(filled, "vendor")
+			}
+			if strings.TrimSpace(up.Endpoints) != "" {
+				filled = append(filled, "endpoints")
+			}
+			if !upSpecs.IsEmpty() {
+				filled = append(filled, "specs")
+			}
+			if vendorToCreate != "" {
+				vendorsToCreateSet[vendorToCreate] = struct{}{}
+			}
+			item := enrichPreviewItem{
+				ModelName:      name,
+				Action:         "create",
+				MatchedSource:  entry.Source,
+				FilledFields:   filled,
+				VendorToCreate: vendorToCreate,
+				Values:         up,
+			}
+			if matchedFrom != "" && matchedFrom != name {
+				item.MatchedFrom = matchedFrom
+			}
+			resp.Items = append(resp.Items, item)
+			resp.CreatedModels = append(resp.CreatedModels, name)
+			updates = append(updates, model.MetadataSyncUpdate{
+				MetadataSyncSelection: model.MetadataSyncSelection{
+					ModelName:     name,
+					RecordVersion: model.MetadataRecordVersion(nil, nil, model.FindMetadataVendor(vendors, up.Vendor)),
+					Create:        true,
+					Fields:        model.MetadataSyncFields,
+				},
+				Values: up,
+			})
+			continue
+		}
+
+		// Existing model: compute fields to fill (respecting onlyFillEmpty)
+		localSpecs, _ := model.GetModelSpecs(name)
+		filled := make([]string, 0, 6)
+		applyValues := up
+
+		shouldFillStr := func(cur, next string) bool {
+			next = strings.TrimSpace(next)
+			if next == "" {
+				return false
+			}
+			if onlyFillEmpty {
+				return strings.TrimSpace(cur) == ""
+			}
+			return strings.TrimSpace(cur) != next
+		}
+
+		if shouldFillStr(local.Description, up.Description) {
+			filled = append(filled, "description")
+		}
+		if shouldFillStr(local.Icon, up.Icon) {
+			filled = append(filled, "icon")
+		}
+		if shouldFillStr(local.Tags, up.Tags) {
+			filled = append(filled, "tags")
+		}
+		localVendorName := ""
+		if localVendor != nil {
+			localVendorName = localVendor.Name
+		}
+		if shouldFillStr(localVendorName, up.Vendor) {
+			filled = append(filled, "vendor")
+			if vendorToCreate != "" {
+				vendorsToCreateSet[vendorToCreate] = struct{}{}
+			}
+		} else {
+			vendorToCreate = ""
+		}
+		if shouldFillStr(local.Endpoints, up.Endpoints) {
+			filled = append(filled, "endpoints")
+		}
+		if !upSpecs.IsEmpty() {
+			mergedSpecs := model.MergeModelSpecs(localSpecs, upSpecs, onlyFillEmpty)
+			if !model.ModelSpecsEqual(localSpecs, mergedSpecs) {
+				filled = append(filled, "specs")
+				ms := mergedSpecs
+				applyValues.Specs = &ms
+			}
+		}
+
+		if len(filled) == 0 {
+			if explicitTargets {
+				item := enrichPreviewItem{
+					ModelName:     name,
+					Action:        "skip",
+					MatchedSource: entry.Source,
+					FilledFields:  []string{},
+					Values:        up,
+				}
+				if matchedFrom != "" && matchedFrom != name {
+					item.MatchedFrom = matchedFrom
+				}
+				resp.Items = append(resp.Items, item)
+			}
+			continue
+		}
+
+		item := enrichPreviewItem{
+			ModelName:      name,
+			Action:         "update",
+			MatchedSource:  entry.Source,
+			FilledFields:   filled,
+			VendorToCreate: vendorToCreate,
+			Values:         applyValues,
+		}
+		if matchedFrom != "" && matchedFrom != name {
+			item.MatchedFrom = matchedFrom
+		}
+		resp.Items = append(resp.Items, item)
+		resp.UpdatedModels = append(resp.UpdatedModels, name)
+		updates = append(updates, model.MetadataSyncUpdate{
+			MetadataSyncSelection: model.MetadataSyncSelection{
+				ModelName:     name,
+				RecordVersion: model.MetadataRecordVersion(local, localVendor, model.FindMetadataVendor(vendors, applyValues.Vendor)),
+				Create:        false,
+				Fields:        filled,
+			},
+			Values: applyValues,
+		})
+	}
+
+	for vName := range vendorsToCreateSet {
+		resp.CreatedVendors = append(resp.CreatedVendors, vName)
+	}
+	sort.Strings(resp.CreatedVendors)
+
+	if req.DryRun || len(updates) == 0 {
+		common.ApiSuccess(c, resp)
+		return
+	}
+
+	result, err := model.ApplyMetadataSync(updates, catalog.Vendors)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, model.ErrMetadataSyncConflict) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+
+	resp.CreatedModels = result.CreatedModels
+	resp.UpdatedModels = make([]string, 0, len(result.UpdatedModels))
+	for _, u := range result.UpdatedModels {
+		resp.UpdatedModels = append(resp.UpdatedModels, u.ModelName)
+	}
+	resp.CreatedVendors = result.CreatedVendors
+	recordManageAudit(c, "model.metadata.enrich", map[string]any{
+		"source":          catalog.Source.Source,
+		"created_models":  resp.CreatedModels,
+		"updated_models":  resp.UpdatedModels,
+		"created_vendors": resp.CreatedVendors,
+	})
+	common.ApiSuccess(c, resp)
 }

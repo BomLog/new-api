@@ -35,6 +35,8 @@ import type {
   SyncLocale,
   SyncSource,
   MetadataSyncRequest,
+  EnrichMissingRequest,
+  EnrichMissingResponse,
   DeploymentSettingsResponse,
   ListDeploymentsResponse,
 } from './types'
@@ -204,6 +206,16 @@ export async function syncUpstream(
   params: MetadataSyncRequest
 ): Promise<SyncUpstreamResponse> {
   const res = await api.post('/api/models/sync_upstream', params)
+  return res.data
+}
+
+/**
+ * Smartly enrich missing or sparse model metadata from multiple sources
+ */
+export async function enrichMissingModels(
+  params: EnrichMissingRequest
+): Promise<EnrichMissingResponse> {
+  const res = await api.post('/api/models/enrich_missing', params)
   return res.data
 }
 

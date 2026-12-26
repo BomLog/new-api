@@ -54,6 +54,16 @@ type Pricing struct {
 	// pay the model-level price: chat requests to a plugin relaying the model,
 	// or requests to ordinary channels.
 	OrdinaryPricing bool `json:"ordinary_pricing,omitempty"`
+
+	// Structured model catalog metadata for Model Square display & filtering.
+	ContextLength    int      `json:"context_length,omitempty"`
+	MaxOutputTokens  int      `json:"max_output_tokens,omitempty"`
+	KnowledgeCutoff  string   `json:"knowledge_cutoff,omitempty"`
+	ReleaseDate      string   `json:"release_date,omitempty"`
+	ParameterCount   string   `json:"parameter_count,omitempty"`
+	InputModalities  []string `json:"input_modalities,omitempty"`
+	OutputModalities []string `json:"output_modalities,omitempty"`
+	Capabilities     []string `json:"capabilities,omitempty"`
 }
 
 type PricingVendor struct {
@@ -369,7 +379,7 @@ func updatePricing() {
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
 		}
 
-		// 补充模型元数据（描述、标签、供应商、状态）
+		// 补充模型元数据（描述、标签、供应商、状态、结构化规格与能力）
 		if meta, ok := metaMap[model]; ok {
 			// 若模型被禁用(status!=1)，则直接跳过，不返回给前端
 			if meta.Status != 1 {
@@ -379,6 +389,16 @@ func updatePricing() {
 			pricing.Icon = meta.Icon
 			pricing.Tags = meta.Tags
 			pricing.VendorID = meta.VendorID
+		}
+		if specs := ResolveModelSpecs(model, metaMap[model]); !specs.IsEmpty() {
+			pricing.ContextLength = specs.ContextLength
+			pricing.MaxOutputTokens = specs.MaxOutputTokens
+			pricing.KnowledgeCutoff = specs.KnowledgeCutoff
+			pricing.ReleaseDate = specs.ReleaseDate
+			pricing.ParameterCount = specs.ParameterCount
+			pricing.InputModalities = specs.InputModalities
+			pricing.OutputModalities = specs.OutputModalities
+			pricing.Capabilities = specs.Capabilities
 		}
 		modelPrice, findPrice := ratio_setting.GetModelPrice(model, false)
 		if findPrice {

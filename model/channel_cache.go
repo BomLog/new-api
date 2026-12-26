@@ -70,6 +70,7 @@ func InitChannelCache() {
 		if channel.Status != common.ChannelStatusEnabled {
 			continue // skip disabled channels
 		}
+		disabledModels := channel.GetDisabledModels()
 		for group := range strings.SplitSeq(channel.Group, ",") {
 			// Channels and abilities are read in two queries without a shared
 			// snapshot, and a channel write updates the two tables separately.
@@ -83,6 +84,9 @@ func InitChannelCache() {
 				newGroup2model2channels[group] = model2channels
 			}
 			for _, model := range channel.GetModels() {
+				if _, disabled := disabledModels[model]; disabled {
+					continue
+				}
 				model2channels[model] = append(model2channels[model], channel.Id)
 			}
 		}

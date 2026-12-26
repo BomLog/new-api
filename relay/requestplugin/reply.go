@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -779,9 +780,10 @@ type replyWriter struct {
 	// status is the status the handler set and the writer has not passed on.
 	status int
 	// buffer is the answer so far, or the unfinished event of a stream.
-	buffer  []byte
-	queue   []*replyEvent
-	stopped bool
+	buffer   []byte
+	queue    []*replyEvent
+	stopped  bool
+	notified atomic.Bool
 	// socket is set on a WebSocket, where each event is one message: it
 	// sends one to the client. info is then nil when the session keeps the
 	// steps and the record itself.
@@ -966,6 +968,9 @@ func (w *replyWriter) stopError() *types.NewAPIError {
 		logger.LogWarn(w.c, common.LogText("request plugin instance %s (%s) failed at %s: %s", stop.instance, w.targetPlugin(stop.instance), StageReply, stop.class))
 		apiErr = types.NewErrorWithStatusCode(errors.New(i18n.T(w.c, i18n.MsgRelayRequestPluginFailed)), types.ErrorCodeRequestPluginFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
 	} else {
+		if w.notified.CompareAndSwap(false, true) {
+			notifyReplyViolations(w.c, w.info, w.check)
+		}
 		message := stop.message
 		if message == "" {
 			message = i18n.T(w.c, i18n.MsgRelayResponseRejected)
@@ -1546,6 +1551,9 @@ func (w *replyWriter) finish() {
 	stopped := w.stopped
 	w.mode = replyPassing
 	w.mu.Unlock()
+	if !stopped && w.notified.CompareAndSwap(false, true) {
+		notifyReplyViolations(w.c, w.info, w.check)
+	}
 	if stopped {
 		return
 	}

@@ -315,6 +315,7 @@ type Rejection struct {
 	Instance string `json:"instance"`
 	Code     string `json:"code"`
 	Message  string `json:"message"`
+	Prompt   string `json:"prompt,omitempty"`
 }
 
 type Failure struct {
@@ -408,7 +409,9 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 			outcome.Steps = append(outcome.Steps, step)
 			next.record.Rejected = &relaycommon.RequestPluginRejected{Code: next.reject.Code}
 			outcome.Record = append(outcome.Record, next.record)
-			outcome.Rejected = &Rejection{Instance: instance.ID, Code: next.reject.Code, Message: next.reject.Message}
+			rejectedPrompt := extractFullPromptFromBody(call.Format, outcome.Body)
+			rejectionMsg := formatRejectionMessageWithPrompt(instance, next.reject.Message, rejectedPrompt)
+			outcome.Rejected = &Rejection{Instance: instance.ID, Code: next.reject.Code, Message: rejectionMsg, Prompt: rejectedPrompt}
 			return outcome
 		}
 		step.Action, step.Effects = "continue", next.effects

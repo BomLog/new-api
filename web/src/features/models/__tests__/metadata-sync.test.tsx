@@ -23,6 +23,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
+import { SmartEnrichDialog } from '../components/dialogs/smart-enrich-dialog'
 import { SyncWizardDialog } from '../components/dialogs/sync-wizard-dialog'
 import type { MetadataSyncCandidate, MetadataSyncPreview } from '../types'
 
@@ -699,6 +700,248 @@ describe('metadata sync preview', () => {
       screen.getByRole('button', { name: 'Preview selected changes' })
     ).toBeDisabled()
     expect(post).not.toHaveBeenCalled()
+    client.clear()
+  })
+
+  it('formats structured specs diffs and forwards multi-source identifier on apply', async () => {
+    const multiSourcePreview: MetadataSyncPreview = {
+      source: {
+        source: 'auto',
+        locale: 'en',
+        version: 'auto-v1',
+        source_statuses: [
+          { source: 'models_dev', status: 'ok', count: 500 },
+          { source: 'openrouter', status: 'error', count: 0, error: 'timeout' },
+        ],
+      },
+      candidates: [
+        {
+          model_name: 'openai/gpt-4o-2024-11-20',
+          scope: 'site',
+          kind: 'update',
+          record_version: 'gpt-v1',
+          matched_source: 'models_dev',
+          matched_from: 'gpt-4o',
+          fields: [
+            {
+              field: 'specs',
+              local: null,
+              upstream: {
+                context_length: 128000,
+                max_output_tokens: 16384,
+                capabilities: ['vision', 'tools'],
+              },
+            },
+          ],
+        },
+      ],
+    }
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: multiSourcePreview },
+    })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          created_models: [],
+          updated_models: [
+            {
+              model_name: 'openai/gpt-4o-2024-11-20',
+              fields: ['specs'],
+            },
+          ],
+          created_vendors: [],
+        },
+      },
+    })
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <SyncWizardDialog open onOpenChange={() => {}} />
+      </QueryClientProvider>
+    )
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole('button', { name: 'Load metadata preview' })
+    )
+    expect(await screen.findByText('Matched from gpt-4o')).toBeVisible()
+    expect(screen.getAllByText('models.dev').length).toBeGreaterThanOrEqual(2)
+    await user.click(
+      screen.getByRole('checkbox', { name: /Select openai.*gpt-4o-2024-11-20/ })
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Preview selected changes' })
+    )
+    expect(screen.getByText(/Context length: 128K/)).toBeVisible()
+    expect(screen.getByText(/Max output tokens: 16K/)).toBeVisible()
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: /Apply Technical specs for openai.*gpt-4o-2024-11-20/,
+      })
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Review confirmation' })
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Apply 1 model changes' })
+    )
+    await screen.findByText('Metadata sync completed')
+    expect(post).toHaveBeenCalledWith('/api/models/sync_upstream', {
+      source: 'auto',
+      locale: 'en',
+      source_version: 'auto-v1',
+      selections: [
+        {
+          model_name: 'openai/gpt-4o-2024-11-20',
+          record_version: 'gpt-v1',
+          create: false,
+          fields: ['specs'],
+        },
+      ],
+    })
+    client.clear()
+  })
+})
+
+describe('smart enrich dialog', () => {
+  it('previews multi-source enrichment and applies changes on confirmation', async () => {
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            dry_run: true,
+            source: 'auto',
+            locale: 'zh',
+            source_statuses: [
+              { source: 'models_dev', status: 'ok', count: 320 },
+              {
+                source: 'openrouter',
+                status: 'error',
+                count: 0,
+                error: '503',
+              },
+            ],
+            created_models: ['claude-sonnet-4-5-20250929'],
+            updated_models: ['gpt-4o'],
+            created_vendors: ['Anthropic'],
+            unmatched_models: [],
+            items: [
+              {
+                model_name: 'claude-sonnet-4-5-20250929',
+                action: 'create',
+                matched_source: 'models_dev',
+                matched_from: 'claude-sonnet-4-5',
+                filled_fields: ['description', 'vendor', 'specs'],
+                vendor_to_create: 'Anthropic',
+                values: {
+                  description: 'Claude Sonnet 4.5',
+                  icon: 'Claude.Color',
+                  tags: 'Reasoning,Vision',
+                  vendor: 'Anthropic',
+                  endpoints: '["anthropic","openai"]',
+                  name_rule: 0,
+                  status: 1,
+                  specs: {
+                    context_length: 200000,
+                    max_output_tokens: 64000,
+                    capabilities: ['reasoning', 'vision'],
+                  },
+                },
+              },
+              {
+                model_name: 'gpt-4o',
+                action: 'update',
+                matched_source: 'models_dev',
+                filled_fields: ['specs'],
+                values: {
+                  description: '',
+                  icon: 'OpenAI',
+                  tags: '',
+                  vendor: 'OpenAI',
+                  endpoints: '',
+                  name_rule: 0,
+                  status: 1,
+                  specs: {
+                    context_length: 128000,
+                    max_output_tokens: 16384,
+                    capabilities: ['vision'],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            dry_run: false,
+            source: 'auto',
+            locale: 'zh',
+            created_models: ['claude-sonnet-4-5-20250929'],
+            updated_models: ['gpt-4o'],
+            created_vendors: ['Anthropic'],
+            unmatched_models: [],
+            items: [],
+          },
+        },
+      })
+
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <SmartEnrichDialog open onOpenChange={() => {}} />
+      </QueryClientProvider>
+    )
+    const user = userEvent.setup()
+    const applyButton = screen.getByRole('button', {
+      name: 'Apply enrichment (0)',
+    })
+    expect(applyButton).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Scan & preview' }))
+    expect(
+      await screen.findByText('claude-sonnet-4-5-20250929')
+    ).toBeVisible()
+    expect(screen.getByText('← claude-sonnet-4-5')).toBeVisible()
+    expect(screen.getByText('200K / 64K')).toBeVisible()
+    expect(screen.getByText('2 models ready to enrich')).toBeVisible()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Apply enrichment (2)' })
+    )
+    expect(await screen.findByText('Smart enrichment completed')).toBeVisible()
+    expect(post).toHaveBeenNthCalledWith(
+      1,
+      '/api/models/enrich_missing',
+      expect.objectContaining({
+        source: 'auto',
+        dry_run: true,
+        only_fill_empty: true,
+      })
+    )
+    expect(post).toHaveBeenNthCalledWith(
+      2,
+      '/api/models/enrich_missing',
+      expect.objectContaining({
+        source: 'auto',
+        dry_run: false,
+        only_fill_empty: true,
+      })
+    )
     client.clear()
   })
 })

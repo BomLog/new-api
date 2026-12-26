@@ -26,6 +26,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -38,9 +39,11 @@ import (
 )
 
 type testResult struct {
-	context     *gin.Context
-	localErr    error
-	newAPIError *types.NewAPIError
+	context      *gin.Context
+	localErr     error
+	newAPIError  *types.NewAPIError
+	responseBody []byte
+	usage        *dto.Usage
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
@@ -101,8 +104,13 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 }
 
 type channelTestCustomOptions struct {
-	Prompt    string
-	MaxTokens uint
+	Prompt          string
+	SystemPrompt    string
+	MaxTokens       uint
+	ReasoningEffort string
+	ThinkingBudget  *int
+	Temperature     *float64
+	TopP            *float64
 }
 
 func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
@@ -313,6 +321,13 @@ func testChannelWithOptions(ctx context.Context, channel *model.Channel, testUse
 		}
 	}
 	if err := helper.ApplyReasoningModelSuffix(c, info, request); err != nil {
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry()),
+		}
+	}
+	if err := applyTestReasoningOptions(info, request, customOpts); err != nil {
 		return testResult{
 			context:     c,
 			localErr:    err,
@@ -571,9 +586,11 @@ func testChannelWithOptions(ctx context.Context, channel *model.Channel, testUse
 	})
 	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
 	return testResult{
-		context:     c,
-		localErr:    nil,
-		newAPIError: nil,
+		context:      c,
+		localErr:     nil,
+		newAPIError:  nil,
+		responseBody: respBody,
+		usage:        usage,
 	}
 }
 
@@ -756,16 +773,135 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 	return buildTestRequestWithOptions(model, endpointType, channel, isStream, channelTestCustomOptions{})
 }
 
+func applyTestReasoningOptions(info *relaycommon.RelayInfo, req dto.Request, customOpts channelTestCustomOptions) error {
+	effortRaw := strings.TrimSpace(customOpts.ReasoningEffort)
+	if effortRaw == "" && customOpts.ThinkingBudget == nil {
+		return nil
+	}
+
+	var intent reasoning.Intent
+	if customOpts.ThinkingBudget != nil {
+		budget := *customOpts.ThinkingBudget
+		if budget <= 0 {
+			zero := 0
+			intent = reasoning.Intent{
+				Mode:         reasoning.ModeDisabled,
+				Effort:       reasoning.EffortNone,
+				BudgetTokens: &zero,
+				Source:       reasoning.SourceSuffix,
+				BudgetSource: reasoning.SourceSuffix,
+			}
+		} else {
+			includeThoughts := true
+			intent = reasoning.Intent{
+				Mode:            reasoning.ModeEnabled,
+				BudgetTokens:    &budget,
+				IncludeThoughts: &includeThoughts,
+				Source:          reasoning.SourceSuffix,
+				BudgetSource:    reasoning.SourceSuffix,
+			}
+			if effortRaw != "" {
+				effort, err := reasoning.ParseEffort(effortRaw)
+				if err != nil {
+					return err
+				}
+				if effort != reasoning.EffortNone {
+					intent.Effort = effort
+				}
+			}
+		}
+	} else {
+		effort, err := reasoning.ParseEffort(effortRaw)
+		if err != nil {
+			return err
+		}
+		if effort == reasoning.EffortNone {
+			intent = reasoning.Intent{
+				Mode:   reasoning.ModeDisabled,
+				Effort: reasoning.EffortNone,
+				Source: reasoning.SourceSuffix,
+			}
+		} else {
+			includeThoughts := true
+			intent = reasoning.Intent{
+				Mode:            reasoning.ModeEnabled,
+				Effort:          effort,
+				IncludeThoughts: &includeThoughts,
+				Source:          reasoning.SourceSuffix,
+			}
+		}
+	}
+
+	state := reasoning.StateFromIntent(intent)
+	if info != nil {
+		info.ReasoningConversion = state
+		info.SetReasoningEffort(string(reasoning.EffectiveEffort(intent)))
+	}
+
+	switch request := req.(type) {
+	case *dto.GeneralOpenAIRequest:
+		request.ReasoningConversion = state
+		if intent.BudgetTokens != nil {
+			encoded, err := common.Marshal(map[string]any{
+				"enabled":    intent.Mode != reasoning.ModeDisabled,
+				"max_tokens": *intent.BudgetTokens,
+			})
+			if err != nil {
+				return err
+			}
+			request.Reasoning = encoded
+			request.ReasoningEffort = ""
+		} else {
+			request.Reasoning = nil
+			request.ReasoningEffort = string(intent.Effort)
+		}
+	case *dto.OpenAIResponsesRequest:
+		request.ReasoningConversion = state
+		if intent.Effort != "" {
+			if request.Reasoning == nil {
+				request.Reasoning = &dto.Reasoning{}
+			}
+			request.Reasoning.Effort = string(intent.Effort)
+		}
+	case *dto.ClaudeRequest:
+		request.Thinking = nil
+		if intent.BudgetTokens != nil && *intent.BudgetTokens > 0 {
+			minMaxTokens := uint(*intent.BudgetTokens) + 1024
+			if request.MaxTokens == nil || *request.MaxTokens <= uint(*intent.BudgetTokens) {
+				request.MaxTokens = lo.ToPtr(minMaxTokens)
+			}
+		}
+	case *dto.GeminiChatRequest:
+		request.GenerationConfig.ThinkingConfig = nil
+	}
+	return nil
+}
+
 func buildTestRequestWithOptions(model string, endpointType string, channel *model.Channel, isStream bool, customOpts channelTestCustomOptions) dto.Request {
 	prompt := strings.TrimSpace(customOpts.Prompt)
 	if prompt == "" {
 		prompt = "hi"
 	}
+	systemPrompt := strings.TrimSpace(customOpts.SystemPrompt)
 	testResponsesInput := json.RawMessage(`[{"role":"user","content":"hi"}]`)
 	if prompt != "hi" {
 		if encoded, err := common.Marshal([]map[string]string{{"role": "user", "content": prompt}}); err == nil {
 			testResponsesInput = json.RawMessage(encoded)
 		}
+	}
+	buildOpenAIMessages := func() []dto.Message {
+		msgs := make([]dto.Message, 0, 2)
+		if systemPrompt != "" {
+			msgs = append(msgs, dto.Message{
+				Role:    "system",
+				Content: systemPrompt,
+			})
+		}
+		msgs = append(msgs, dto.Message{
+			Role:    "user",
+			Content: prompt,
+		})
+		return msgs
 	}
 
 	resolveMaxTokens := func(defaultVal uint) *uint {
@@ -811,9 +947,16 @@ func buildTestRequestWithOptions(model string, endpointType string, channel *mod
 			}
 		case constant.EndpointTypeOpenAIResponse:
 			req := &dto.OpenAIResponsesRequest{
-				Model:  model,
-				Input:  testResponsesInput,
-				Stream: lo.ToPtr(isStream),
+				Model:       model,
+				Input:       testResponsesInput,
+				Stream:      lo.ToPtr(isStream),
+				Temperature: customOpts.Temperature,
+				TopP:        customOpts.TopP,
+			}
+			if systemPrompt != "" {
+				if encoded, err := common.Marshal(systemPrompt); err == nil {
+					req.Instructions = encoded
+				}
 			}
 			if customOpts.MaxTokens > 0 {
 				req.MaxOutputTokens = lo.ToPtr(customOpts.MaxTokens)
@@ -825,10 +968,12 @@ func buildTestRequestWithOptions(model string, endpointType string, channel *mod
 				Input: testResponsesInput,
 			}
 		case constant.EndpointTypeAnthropic:
-			return &dto.ClaudeRequest{
-				Model:     model,
-				Stream:    lo.ToPtr(isStream),
-				MaxTokens: resolveMaxTokens(16),
+			req := &dto.ClaudeRequest{
+				Model:       model,
+				Stream:      lo.ToPtr(isStream),
+				MaxTokens:   resolveMaxTokens(16),
+				Temperature: customOpts.Temperature,
+				TopP:        customOpts.TopP,
 				Messages: []dto.ClaudeMessage{
 					{
 						Role:    "user",
@@ -836,8 +981,12 @@ func buildTestRequestWithOptions(model string, endpointType string, channel *mod
 					},
 				},
 			}
+			if systemPrompt != "" {
+				req.System = systemPrompt
+			}
+			return req
 		case constant.EndpointTypeGemini:
-			return &dto.GeminiChatRequest{
+			req := &dto.GeminiChatRequest{
 				Contents: []dto.GeminiChatContent{
 					{
 						Role:  "user",
@@ -846,19 +995,24 @@ func buildTestRequestWithOptions(model string, endpointType string, channel *mod
 				},
 				GenerationConfig: dto.GeminiChatGenerationConfig{
 					MaxOutputTokens: resolveMaxTokens(3000),
+					Temperature:     customOpts.Temperature,
+					TopP:            customOpts.TopP,
 				},
 			}
+			if systemPrompt != "" {
+				req.SystemInstructions = &dto.GeminiChatContent{
+					Parts: []dto.GeminiPart{{Text: systemPrompt}},
+				}
+			}
+			return req
 		case constant.EndpointTypeOpenAI:
 			req := &dto.GeneralOpenAIRequest{
-				Model:  model,
-				Stream: lo.ToPtr(isStream),
-				Messages: []dto.Message{
-					{
-						Role:    "user",
-						Content: prompt,
-					},
-				},
-				MaxTokens: resolveMaxTokens(16),
+				Model:       model,
+				Stream:      lo.ToPtr(isStream),
+				Messages:    buildOpenAIMessages(),
+				MaxTokens:   resolveMaxTokens(16),
+				Temperature: customOpts.Temperature,
+				TopP:        customOpts.TopP,
 			}
 			if isStream {
 				req.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
@@ -898,9 +1052,16 @@ func buildTestRequestWithOptions(model string, endpointType string, channel *mod
 	// Responses-only models (e.g. codex series)
 	if strings.Contains(strings.ToLower(model), "codex") {
 		req := &dto.OpenAIResponsesRequest{
-			Model:  model,
-			Input:  testResponsesInput,
-			Stream: lo.ToPtr(isStream),
+			Model:       model,
+			Input:       testResponsesInput,
+			Stream:      lo.ToPtr(isStream),
+			Temperature: customOpts.Temperature,
+			TopP:        customOpts.TopP,
+		}
+		if systemPrompt != "" {
+			if encoded, err := common.Marshal(systemPrompt); err == nil {
+				req.Instructions = encoded
+			}
 		}
 		if customOpts.MaxTokens > 0 {
 			req.MaxOutputTokens = lo.ToPtr(customOpts.MaxTokens)
@@ -910,14 +1071,11 @@ func buildTestRequestWithOptions(model string, endpointType string, channel *mod
 
 	// Chat/Completion 请求 - 返回 GeneralOpenAIRequest
 	testRequest := &dto.GeneralOpenAIRequest{
-		Model:  model,
-		Stream: lo.ToPtr(isStream),
-		Messages: []dto.Message{
-			{
-				Role:    "user",
-				Content: prompt,
-			},
-		},
+		Model:       model,
+		Stream:      lo.ToPtr(isStream),
+		Messages:    buildOpenAIMessages(),
+		Temperature: customOpts.Temperature,
+		TopP:        customOpts.TopP,
 	}
 	if isStream {
 		testRequest.StreamOptions = &dto.StreamOptions{IncludeUsage: true}

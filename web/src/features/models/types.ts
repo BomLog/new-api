@@ -35,6 +35,33 @@ export interface BoundChannel {
  */
 export type ModelSquareState = 'visible' | 'unavailable' | 'hidden' | 'partial'
 
+export type ModelModality = 'text' | 'image' | 'audio' | 'video' | 'file'
+
+export type ModelCapability =
+  | 'function_calling'
+  | 'streaming'
+  | 'vision'
+  | 'json_mode'
+  | 'structured_output'
+  | 'reasoning'
+  | 'tools'
+  | 'system_prompt'
+  | 'web_search'
+  | 'code_interpreter'
+  | 'caching'
+  | 'embeddings'
+
+export interface ModelSpecs {
+  context_length?: number
+  max_output_tokens?: number
+  knowledge_cutoff?: string
+  release_date?: string
+  parameter_count?: string
+  input_modalities?: string[]
+  output_modalities?: string[]
+  capabilities?: string[]
+}
+
 export interface Model {
   square_state?: ModelSquareState
   has_metadata?: boolean
@@ -52,6 +79,15 @@ export interface Model {
   created_time: number
   updated_time: number
   name_rule: number
+  // Structured specifications and capabilities
+  context_length?: number
+  max_output_tokens?: number
+  knowledge_cutoff?: string
+  release_date?: string
+  parameter_count?: string
+  input_modalities?: string[]
+  output_modalities?: string[]
+  capabilities?: string[]
   // Runtime fields
   bound_channels?: BoundChannel[]
   enable_groups?: string[]
@@ -175,6 +211,7 @@ export type MetadataSyncField =
   | 'endpoints'
   | 'name_rule'
   | 'status'
+  | 'specs'
 export type MetadataSyncValues = {
   description: string
   icon: string
@@ -183,6 +220,13 @@ export type MetadataSyncValues = {
   endpoints: string
   name_rule: number
   status: number
+  specs?: ModelSpecs
+}
+export type MetadataSourceStatus = {
+  source: SyncSource | string
+  status: 'ok' | 'error'
+  count: number
+  error?: string
 }
 export type MetadataSyncCandidate = {
   model_name: string
@@ -197,17 +241,21 @@ export type MetadataSyncCandidate = {
   record_version: string
   fields: Array<{
     field: MetadataSyncField
-    local: string | number
-    upstream: string | number
+    local: string | number | ModelSpecs | null | undefined
+    upstream: string | number | ModelSpecs | null | undefined
   }>
   upstream?: MetadataSyncValues
   vendor_to_create?: string
+  matched_source?: string
+  matched_from?: string
 }
 export type MetadataSyncSource = {
+  source?: SyncSource
   locale: SyncLocale
-  models_url: string
-  vendors_url: string
+  models_url?: string
+  vendors_url?: string
   version: string
+  source_statuses?: MetadataSourceStatus[]
 }
 export type MetadataSyncPreview = {
   source: MetadataSyncSource
@@ -220,6 +268,7 @@ export type MetadataSyncSelection = {
   fields: MetadataSyncField[]
 }
 export type MetadataSyncRequest = {
+  source?: SyncSource
   locale: SyncLocale
   source_version: string
   selections: MetadataSyncSelection[]
@@ -228,6 +277,38 @@ export type MetadataSyncResult = {
   created_models: string[]
   updated_models: MetadataSyncSelection[]
   created_vendors: string[]
+}
+export type EnrichMissingRequest = {
+  source?: SyncSource
+  locale?: SyncLocale
+  dry_run?: boolean
+  only_fill_empty?: boolean
+  model_names?: string[]
+}
+export type EnrichPreviewItem = {
+  model_name: string
+  action: 'create' | 'update' | 'skip' | 'unmatched'
+  matched_source?: string
+  matched_from?: string
+  filled_fields: MetadataSyncField[]
+  vendor_to_create?: string
+  values: MetadataSyncValues
+}
+export type EnrichMissingResult = {
+  dry_run: boolean
+  source: SyncSource | string
+  locale: SyncLocale | string
+  source_statuses?: MetadataSourceStatus[]
+  created_models: string[]
+  updated_models: string[]
+  created_vendors: string[]
+  unmatched_models: string[]
+  items: EnrichPreviewItem[]
+}
+export interface EnrichMissingResponse {
+  success: boolean
+  message?: string
+  data?: EnrichMissingResult
 }
 export interface SyncUpstreamResponse {
   success: boolean
@@ -355,7 +436,13 @@ export type SyncLocale = 'zh' | 'zh-CN' | 'en' | 'ja'
 /**
  * Sync upstream source
  */
-export type SyncSource = 'official'
+export type SyncSource =
+  | 'auto'
+  | 'official'
+  | 'models_dev'
+  | 'openrouter'
+  | 'litellm'
+  | 'local'
 
 // ============================================================================
 // Model Deployments Types

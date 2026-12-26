@@ -38,7 +38,16 @@ import type {
   BatchSetTagParams,
   Channel,
   ChannelBalanceResponse,
+  ChannelHealthAutoBanConfig,
+  ChannelHealthAutoBanEvaluationResult,
+  ChannelHealthAutoBanPayload,
+  ChannelHealthReport,
+  ChannelHealthTextTestConfig,
+  ChannelHealthTextTestPayload,
+  ChannelHealthTextTestRunPayload,
+  ChannelHealthWindow,
   ChannelOpsResponse,
+  ChannelsHealthSummaryPayload,
   ChannelTestResponse,
   CopyChannelParams,
   CopyChannelResponse,
@@ -88,6 +97,151 @@ export async function getInferenceStatus(
     `/api/channel/${channelId}/${provider}/status`,
     { signal, disableDuplicate: true }
   )
+  return requireServerSuccess(response.data).data
+}
+
+export async function getChannelHealth(
+  channelId: number,
+  window: ChannelHealthWindow = '24h',
+  signal?: AbortSignal
+): Promise<ChannelHealthReport> {
+  const params: Record<string, string> = { window }
+  if (window === 'today') {
+    params.tz_offset = String(-new Date().getTimezoneOffset())
+  }
+  const response = await api.get<{
+    success: boolean
+    data: ChannelHealthReport
+  }>(`/api/channel/${channelId}/health`, {
+    params,
+    signal,
+    disableDuplicate: true,
+  })
+  return requireServerSuccess(response.data).data
+}
+
+export async function getChannelsHealthSummary(
+  window: ChannelHealthWindow = '24h',
+  ids?: number[],
+  signal?: AbortSignal
+): Promise<ChannelsHealthSummaryPayload> {
+  const params: Record<string, string> = { window }
+  if (window === 'today') {
+    params.tz_offset = String(-new Date().getTimezoneOffset())
+  }
+  if (ids && ids.length > 0) {
+    params.ids = ids.join(',')
+  }
+  const response = await api.get<{
+    success: boolean
+    data: ChannelsHealthSummaryPayload
+  }>('/api/channel/health/summary', {
+    params,
+    signal,
+    disableDuplicate: true,
+  })
+  return requireServerSuccess(response.data).data
+}
+
+export async function getChannelHealthAutoBanConfig(
+  signal?: AbortSignal
+): Promise<ChannelHealthAutoBanPayload> {
+  const response = await api.get<{
+    success: boolean
+    data: ChannelHealthAutoBanPayload
+  }>('/api/channel/health/auto-ban', {
+    signal,
+    disableDuplicate: true,
+  })
+  return requireServerSuccess(response.data).data
+}
+
+export async function updateChannelHealthAutoBanConfig(
+  config: ChannelHealthAutoBanConfig
+): Promise<ChannelHealthAutoBanPayload> {
+  const response = await api.put<{
+    success: boolean
+    data: ChannelHealthAutoBanPayload
+  }>('/api/channel/health/auto-ban', config, channelActionConfig())
+  return requireServerSuccess(response.data).data
+}
+
+export async function evaluateChannelHealthAutoBan(params: {
+  dry_run: boolean
+  config?: ChannelHealthAutoBanConfig
+}): Promise<ChannelHealthAutoBanEvaluationResult> {
+  const response = await api.post<{
+    success: boolean
+    data: ChannelHealthAutoBanEvaluationResult
+  }>('/api/channel/health/auto-ban/evaluate', params, channelActionConfig())
+  return requireServerSuccess(response.data).data
+}
+
+export async function getChannelHealthTextTestConfig(
+  signal?: AbortSignal
+): Promise<ChannelHealthTextTestPayload> {
+  const response = await api.get<{
+    success: boolean
+    data: ChannelHealthTextTestPayload
+  }>('/api/channel/health/text-test', {
+    signal,
+    disableDuplicate: true,
+  })
+  return requireServerSuccess(response.data).data
+}
+
+export async function updateChannelHealthTextTestConfig(
+  config: ChannelHealthTextTestConfig
+): Promise<ChannelHealthTextTestPayload> {
+  const response = await api.put<{
+    success: boolean
+    data: ChannelHealthTextTestPayload
+  }>('/api/channel/health/text-test', config, channelActionConfig())
+  return requireServerSuccess(response.data).data
+}
+
+export async function runChannelHealthTextTestNow(params?: {
+  config?: ChannelHealthTextTestConfig
+}): Promise<ChannelHealthTextTestRunPayload> {
+  const response = await api.post<{
+    success: boolean
+    data: ChannelHealthTextTestRunPayload
+  }>('/api/channel/health/text-test/run', params ?? {}, channelActionConfig())
+  return requireServerSuccess(response.data).data
+}
+
+export async function updateChannelHealthModelStatus(
+  channelId: number,
+  params: {
+    model: string
+    disabled: boolean
+    reason?: string
+    cooldown_minutes?: number
+  }
+): Promise<{ changed: boolean }> {
+  const response = await api.post<{
+    success: boolean
+    data: { changed: boolean }
+  }>(
+    `/api/channel/${channelId}/health/models/status`,
+    params,
+    channelActionConfig()
+  )
+  return requireServerSuccess(response.data).data
+}
+
+export async function updateChannelHealthChannelStatus(
+  channelId: number,
+  params: {
+    enabled: boolean
+    reason?: string
+    restore_models?: boolean
+  }
+): Promise<{ changed: boolean; restored_models: number }> {
+  const response = await api.post<{
+    success: boolean
+    data: { changed: boolean; restored_models: number }
+  }>(`/api/channel/${channelId}/health/status`, params, channelActionConfig())
   return requireServerSuccess(response.data).data
 }
 

@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { BadgeListCell, TruncatedCell } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -30,6 +31,7 @@ import {
   TooltipTrigger,
   TooltipContent,
 } from '@/components/ui/tooltip'
+import { formatContextLengthBadge } from '@/features/keys/lib/model-vendor-icons'
 import {
   useCanEditModelPricing,
   type ModelPricingConfig,
@@ -39,7 +41,7 @@ import { ModelPriceCell } from '@/features/pricing/components/model-price-cell'
 import { formatTimestampToDate } from '@/lib/format'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
-import { getNameRuleConfig } from '../constants'
+import { getCapabilityOptions, getNameRuleConfig } from '../constants'
 import { parseModelTags, formatEndpointsDisplay } from '../lib'
 import { getModelChannelState } from '../lib/model-utils'
 import type { Model, Vendor } from '../types'
@@ -69,6 +71,9 @@ export function useModelsColumns(
   )
   return useMemo<ColumnDef<Model>[]>(() => {
     const rules = getNameRuleConfig(t)
+    const capabilityLabels = new Map<string, string>(
+      getCapabilityOptions(t).map((opt) => [opt.value, opt.label])
+    )
     return [
       {
         id: 'select',
@@ -140,6 +145,33 @@ export function useModelsColumns(
                     </span>
                   )}
                 </div>
+                {(model.context_length ||
+                  (model.capabilities && model.capabilities.length > 0)) && (
+                  <div className='mt-1.5 flex flex-wrap items-center gap-1'>
+                    {model.context_length ? (
+                      <Badge
+                        variant='secondary'
+                        className='h-4 px-1.5 py-0 text-[10px] font-medium'
+                      >
+                        {formatContextLengthBadge(model.context_length)}
+                      </Badge>
+                    ) : null}
+                    {(model.capabilities ?? []).slice(0, 2).map((cap) => (
+                      <Badge
+                        key={cap}
+                        variant='outline'
+                        className='h-4 px-1.5 py-0 text-[10px] font-normal'
+                      >
+                        {capabilityLabels.get(cap) ?? cap}
+                      </Badge>
+                    ))}
+                    {(model.capabilities?.length ?? 0) > 2 && (
+                      <span className='text-muted-foreground text-[10px]'>
+                        +{(model.capabilities?.length ?? 0) - 2}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )

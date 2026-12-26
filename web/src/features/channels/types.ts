@@ -431,3 +431,305 @@ export interface AddChannelRequest {
   batch_add_set_key_prefix_2_name?: boolean
   channel: Partial<Channel>
 }
+
+// ============================================================================
+// Channel Health Check Types
+// ============================================================================
+
+export type ChannelHealthWindow = '15m' | '1h' | '6h' | 'today' | '24h' | '7d'
+
+export type ChannelHealthStatus = 'healthy' | 'degraded' | 'unhealthy' | 'idle'
+
+export interface ChannelHealthErrorCodeStat {
+  key: string
+  status_code: number
+  error_code: string
+  error_type?: string
+  count: number
+  share: number
+  errors_per_hour: number
+  errors_per_minute: number
+  affected_models?: number
+  last_occurred_at: number
+  sample_message?: string
+}
+
+export interface ChannelHealthTimelinePoint {
+  ts: number
+  total_requests: number
+  success_count: number
+  error_count: number
+  success_rate: number
+}
+
+export interface ChannelModelHealth {
+  model_name: string
+  configured: boolean
+  disabled?: boolean
+  disabled_reason?: string
+  disabled_at?: number
+  auto_enable_at?: number
+  status: ChannelHealthStatus
+  total_requests: number
+  success_count: number
+  error_count: number
+  success_rate: number
+  error_rate: number
+  errors_per_hour: number
+  errors_per_minute: number
+  avg_latency_ms: number
+  last_request_at: number
+  last_error_at: number
+  last_error_code?: string
+  last_status_code?: number
+  last_error_message?: string
+  error_codes: ChannelHealthErrorCodeStat[]
+  timeline: ChannelHealthTimelinePoint[]
+}
+
+export interface ChannelHealthReport {
+  channel_id: number
+  channel_name: string
+  channel_status: number
+  auto_ban?: boolean
+  status_reason?: string
+  auto_enable_at?: number
+  disabled_models_count?: number
+  window: ChannelHealthWindow
+  window_seconds: number
+  window_start: number
+  window_end: number
+  generated_at: number
+  status: ChannelHealthStatus
+  total_requests: number
+  success_count: number
+  error_count: number
+  success_rate: number
+  error_rate: number
+  errors_per_hour: number
+  errors_per_minute: number
+  avg_latency_ms: number
+  last_request_at: number
+  last_error_at: number
+  total_models: number
+  active_models: number
+  healthy_models: number
+  degraded_models: number
+  unhealthy_models: number
+  idle_models: number
+  error_log_enabled: boolean
+  has_historical_backfill: boolean
+  error_codes: ChannelHealthErrorCodeStat[]
+  timeline: ChannelHealthTimelinePoint[]
+  models: ChannelModelHealth[]
+}
+
+export interface ChannelHealthSummary {
+  channel_id: number
+  channel_name?: string
+  channel_type?: number
+  channel_status?: number
+  auto_ban?: boolean
+  status_reason?: string
+  auto_enable_at?: number
+  disabled_models_count?: number
+  total_models?: number
+  status: ChannelHealthStatus
+  total_requests: number
+  success_count: number
+  error_count: number
+  success_rate: number
+  error_rate: number
+  errors_per_hour: number
+  errors_per_minute: number
+  active_models: number
+  unhealthy_models: number
+  degraded_models: number
+  top_error_code?: string
+  top_status_code?: number
+  top_error_count?: number
+  last_error_at: number
+}
+
+export interface ChannelsHealthSummaryPayload {
+  window: ChannelHealthWindow
+  items: Record<string, ChannelHealthSummary>
+  channels: ChannelHealthSummary[]
+}
+
+export type ChannelHealthAutoBanWindow = '15m' | '1h' | '6h' | '24h'
+
+export interface ChannelHealthAutoBanConfig {
+  window: ChannelHealthAutoBanWindow
+  model_auto_ban_enabled: boolean
+  model_min_requests: number
+  model_min_errors: number
+  model_success_rate_threshold: number
+  model_cooldown_minutes: number
+  channel_auto_ban_enabled: boolean
+  channel_min_requests: number
+  channel_min_errors: number
+  channel_success_rate_threshold: number
+  disable_channel_when_all_models_banned: boolean
+  channel_cooldown_minutes: number
+  respect_channel_auto_ban: boolean
+}
+
+export interface ChannelHealthBanEvent {
+  timestamp: number
+  action:
+    | 'model_auto_banned'
+    | 'channel_auto_banned'
+    | 'model_auto_restored'
+    | 'channel_auto_restored'
+    | 'model_manual_banned'
+    | 'model_manual_restored'
+    | 'channel_manual_banned'
+    | 'channel_manual_restored'
+    | string
+  channel_id: number
+  channel_name: string
+  model_name?: string
+  reason?: string
+  total_requests?: number
+  error_count?: number
+  success_rate?: number
+  auto_enable_at?: number
+}
+
+export interface ChannelHealthAutoBanPayload {
+  config: ChannelHealthAutoBanConfig
+  events: ChannelHealthBanEvent[]
+}
+
+export interface ChannelHealthAutoBanHit {
+  scope: 'model' | 'channel'
+  channel_id: number
+  channel_name: string
+  model_name?: string
+  total_requests: number
+  success_count: number
+  error_count: number
+  success_rate: number
+  reason: string
+  applied: boolean
+  auto_enable_at?: number
+}
+
+export interface ChannelHealthAutoBanEvaluationResult {
+  dry_run: boolean
+  window: string
+  evaluated_at: number
+  checked_channels: number
+  banned_models: ChannelHealthAutoBanHit[]
+  banned_channels: ChannelHealthAutoBanHit[]
+}
+
+export type ChannelHealthTextTestScheduleMode = 'interval' | 'daily' | 'once'
+
+export type ChannelHealthTextTestReasoningEffort =
+  | ''
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max'
+
+export type ChannelHealthTextTestStreamMode = 'auto' | 'stream' | 'non_stream'
+
+export type ChannelHealthTextTestMatchMode =
+  | 'none'
+  | 'contains'
+  | 'exact'
+  | 'regex'
+
+export interface ChannelHealthTextTestConfig {
+  enabled: boolean
+  prompt: string
+  system_prompt: string
+  max_tokens: number
+  reasoning_effort: ChannelHealthTextTestReasoningEffort
+  thinking_budget: number | null
+  temperature: number | null
+  top_p: number | null
+  stream_mode: ChannelHealthTextTestStreamMode
+  endpoint_type: string
+  expected_answer: string
+  match_mode: ChannelHealthTextTestMatchMode
+  fail_on_mismatch: boolean
+  models: string[]
+  channel_ids: number[]
+  schedule_mode: ChannelHealthTextTestScheduleMode
+  interval_minutes: number
+  daily_time: string
+  run_at: number
+  timezone_offset: number
+  concurrency: number
+  timeout_seconds: number
+  record_to_health: boolean
+  last_triggered_at?: number
+  once_completed_at?: number
+}
+
+export interface ChannelHealthTextTestItemResult {
+  channel_id: number
+  channel_name: string
+  channel_type: number
+  model_name: string
+  success: boolean
+  answer_matched?: boolean | null
+  latency_ms: number
+  prompt_tokens?: number
+  completion_tokens?: number
+  reasoning_tokens?: number
+  reasoning_effort?: string
+  reply_preview?: string
+  reasoning_preview?: string
+  status_code?: number
+  error_code?: string
+  error_message?: string
+  tested_at: number
+}
+
+export interface ChannelHealthTextTestRun {
+  id: string
+  trigger: 'scheduled' | 'manual' | string
+  prompt: string
+  reasoning_effort?: string
+  thinking_budget?: number | null
+  expected_answer?: string
+  match_mode?: string
+  started_at: number
+  finished_at: number
+  duration_ms: number
+  total: number
+  succeeded: number
+  failed: number
+  mismatched?: number
+  items: ChannelHealthTextTestItemResult[]
+}
+
+export interface ChannelHealthTextTestChannelOption {
+  id: number
+  name: string
+  type: number
+  status: number
+  test_model?: string
+  models: string[]
+}
+
+export interface ChannelHealthTextTestPayload {
+  config: ChannelHealthTextTestConfig
+  running: boolean
+  next_run_at: number
+  runs: ChannelHealthTextTestRun[]
+  available_models: string[]
+  channels: ChannelHealthTextTestChannelOption[]
+}
+
+export interface ChannelHealthTextTestRunPayload
+  extends ChannelHealthTextTestPayload {
+  run: ChannelHealthTextTestRun
+}

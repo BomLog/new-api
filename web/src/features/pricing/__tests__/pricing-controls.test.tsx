@@ -20,12 +20,18 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
+import { ModelCard } from '../components/model-card'
 import { PricingSidebar } from '../components/pricing-sidebar'
 import {
   PricingToolbar,
   type PricingToolbarProps,
 } from '../components/pricing-toolbar'
-import { filterByQuotaType } from '../lib/filters'
+import {
+  extractAllCapabilities,
+  filterByCapability,
+  filterByMinContext,
+  filterByQuotaType,
+} from '../lib/filters'
 import type { PricingModel } from '../types'
 
 function toolbarProps(): PricingToolbarProps {
@@ -409,5 +415,94 @@ describe('pricing controls', () => {
     expect(props.onClearFilters).toHaveBeenCalledOnce()
     await user.keyboard('{Escape}')
     expect(await screen.findByRole('button', { name: /Filter/ })).toHaveFocus()
+  })
+
+  it('filters by capabilities and minimum context length and renders card spec pills', async () => {
+    const models: PricingModel[] = [
+      {
+        id: 1,
+        model_name: 'claude-sonnet-4-5',
+        quota_type: 0,
+        model_ratio: 1.5,
+        completion_ratio: 5,
+        enable_groups: ['default'],
+        context_length: 200_000,
+        max_output_tokens: 64_000,
+        capabilities: [
+          'reasoning',
+          'vision',
+          'tools',
+          'caching',
+          'structured_output',
+        ],
+      },
+      {
+        id: 2,
+        model_name: 'gemini-2.5-pro',
+        quota_type: 0,
+        model_ratio: 1,
+        completion_ratio: 4,
+        enable_groups: ['default'],
+        context_length: 1_048_576,
+        capabilities: ['vision', 'web_search'],
+      },
+      {
+        id: 3,
+        model_name: 'legacy-chat',
+        quota_type: 0,
+        model_ratio: 0.5,
+        completion_ratio: 2,
+        enable_groups: ['default'],
+        context_length: 16_000,
+      },
+    ]
+
+    expect(extractAllCapabilities(models)).toEqual([
+      'reasoning',
+      'vision',
+      'tools',
+      'web_search',
+      'structured_output',
+      'caching',
+    ])
+    expect(
+      filterByCapability(models, 'reasoning').map((m) => m.model_name)
+    ).toEqual(['claude-sonnet-4-5'])
+    expect(filterByMinContext(models, '200k').map((m) => m.model_name)).toEqual(
+      ['claude-sonnet-4-5', 'gemini-2.5-pro']
+    )
+    expect(filterByMinContext(models, '1m').map((m) => m.model_name)).toEqual([
+      'gemini-2.5-pro',
+    ])
+
+    const onCapabilityChange = vi.fn()
+    const onMinContextChange = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <>
+        <PricingSidebar
+          {...toolbarProps()}
+          models={models}
+          capabilityFilter='all'
+          minContextFilter='all'
+          onCapabilityChange={onCapabilityChange}
+          onMinContextChange={onMinContextChange}
+        />
+        <ModelCard model={models[0]} onClick={vi.fn()} />
+      </>
+    )
+
+    await user.click(screen.getByRole('button', { name: /Reasoning\s*1/ }))
+    expect(onCapabilityChange).toHaveBeenCalledWith('reasoning')
+    await user.click(screen.getByRole('button', { name: /≥ 1M\s*1/ }))
+    expect(onMinContextChange).toHaveBeenCalledWith('1m')
+
+    const specsGroup = screen.getByRole('group', {
+      name: 'Specifications & capabilities',
+    })
+    expect(within(specsGroup).getByText('200K')).toBeVisible()
+    expect(within(specsGroup).getByText('Reasoning')).toBeVisible()
+    expect(within(specsGroup).getByText('Vision')).toBeVisible()
+    expect(within(specsGroup).getByText('+2')).toBeVisible()
   })
 })

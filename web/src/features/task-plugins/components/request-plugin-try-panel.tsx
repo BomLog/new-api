@@ -425,7 +425,11 @@ function TryResult(props: {
         <p className='text-destructive font-medium'>
           {t('This request would be refused')}
         </p>
-        {result.rejected.message && <p>{result.rejected.message}</p>}
+        {result.rejected.message && (
+          <p className='whitespace-pre-wrap break-words'>
+            {result.rejected.message}
+          </p>
+        )}
         <p className='text-muted-foreground font-mono text-xs'>
           {result.rejected.code}
         </p>

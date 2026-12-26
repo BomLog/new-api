@@ -41,8 +41,17 @@ export const modelFormSchema = z.object({
   sync_official: z.boolean().default(true),
   enable_groups: z.array(z.string()).default([]),
   quota_types: z.array(z.number()).default([]),
+  context_length: z.number().int().min(0).default(0),
+  max_output_tokens: z.number().int().min(0).default(0),
+  knowledge_cutoff: z.string().default(''),
+  release_date: z.string().default(''),
+  parameter_count: z.string().default(''),
+  input_modalities: z.array(z.string()).default([]),
+  output_modalities: z.array(z.string()).default([]),
+  capabilities: z.array(z.string()).default([]),
 })
 
+export type ModelFormInput = z.input<typeof modelFormSchema>
 export type ModelFormValues = z.infer<typeof modelFormSchema>
 
 export const MODEL_FORM_DEFAULT_VALUES: ModelFormValues = {
@@ -57,6 +66,14 @@ export const MODEL_FORM_DEFAULT_VALUES: ModelFormValues = {
   sync_official: true,
   enable_groups: [],
   quota_types: [],
+  context_length: 0,
+  max_output_tokens: 0,
+  knowledge_cutoff: '',
+  release_date: '',
+  parameter_count: '',
+  input_modalities: [],
+  output_modalities: [],
+  capabilities: [],
 }
 
 // ============================================================================
@@ -97,6 +114,14 @@ export function transformModelToFormDefaults(model: Model): ModelFormValues {
     sync_official: model.sync_official === 1,
     enable_groups: model.enable_groups || [],
     quota_types: model.quota_types || [],
+    context_length: model.context_length ?? 0,
+    max_output_tokens: model.max_output_tokens ?? 0,
+    knowledge_cutoff: model.knowledge_cutoff || '',
+    release_date: model.release_date || '',
+    parameter_count: model.parameter_count || '',
+    input_modalities: model.input_modalities || [],
+    output_modalities: model.output_modalities || [],
+    capabilities: model.capabilities || [],
   }
 }
 
@@ -119,6 +144,15 @@ export function transformFormDataToModelPayload(
     sync_official: formData.sync_official ? 1 : 0,
     enable_groups: formData.enable_groups,
     quota_types: formData.quota_types,
+    context_length: formData.context_length > 0 ? formData.context_length : 0,
+    max_output_tokens:
+      formData.max_output_tokens > 0 ? formData.max_output_tokens : 0,
+    knowledge_cutoff: formData.knowledge_cutoff.trim(),
+    release_date: formData.release_date.trim(),
+    parameter_count: formData.parameter_count.trim(),
+    input_modalities: formData.input_modalities,
+    output_modalities: formData.output_modalities,
+    capabilities: formData.capabilities,
   }
 }
 

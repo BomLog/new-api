@@ -280,9 +280,11 @@ func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {
 func (channel *Channel) AddAbilities(tx *gorm.DB) error {
 	models_ := strings.Split(channel.Models, ",")
 	groups_ := strings.Split(channel.Group, ",")
+	disabledModels := channel.GetDisabledModels()
 	abilitySet := make(map[string]struct{})
 	abilities := make([]Ability, 0, len(models_))
 	for _, model := range models_ {
+		_, isDisabled := disabledModels[model]
 		for _, group := range groups_ {
 			key := group + "|" + model
 			if _, exists := abilitySet[key]; exists {
@@ -293,7 +295,7 @@ func (channel *Channel) AddAbilities(tx *gorm.DB) error {
 				Group:     group,
 				Model:     model,
 				ChannelId: channel.Id,
-				Enabled:   channel.Status == common.ChannelStatusEnabled,
+				Enabled:   channel.Status == common.ChannelStatusEnabled && !isDisabled,
 				Priority:  channel.Priority,
 				Weight:    uint(channel.GetWeight()),
 				Tag:       channel.Tag,
@@ -352,9 +354,11 @@ func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
 	// Then add new abilities
 	models_ := channel.GetModels()
 	groups_ := strings.Split(channel.Group, ",")
+	disabledModels := channel.GetDisabledModels()
 	abilitySet := make(map[string]struct{})
 	abilities := make([]Ability, 0, len(models_))
 	for _, model := range models_ {
+		_, isDisabled := disabledModels[model]
 		for _, group := range groups_ {
 			key := group + "|" + model
 			if _, exists := abilitySet[key]; exists {
@@ -365,7 +369,7 @@ func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
 				Group:     group,
 				Model:     model,
 				ChannelId: channel.Id,
-				Enabled:   channel.Status == common.ChannelStatusEnabled,
+				Enabled:   channel.Status == common.ChannelStatusEnabled && !isDisabled,
 				Priority:  channel.Priority,
 				Weight:    uint(channel.GetWeight()),
 				Tag:       channel.Tag,
@@ -395,7 +399,36 @@ func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
 }
 
 func UpdateAbilityStatus(channelId int, status bool) error {
-	return DB.Model(&Ability{}).Where("channel_id = ?", channelId).Select("enabled").Update("enabled", status).Error
+	if !status {
+		return DB.Model(&Ability{}).Where("channel_id = ?", channelId).Select("enabled").Update("enabled", false).Error
+	}
+	var channel Channel
+	if err := DB.Select("id", "other_info").First(&channel, "id = ?", channelId).Error; err == nil {
+		if disabledModels := channel.GetDisabledModels(); len(disabledModels) > 0 {
+			disabledNames := make([]string, 0, len(disabledModels))
+			for name := range disabledModels {
+				disabledNames = append(disabledNames, name)
+			}
+			if err := DB.Model(&Ability{}).
+				Where("channel_id = ? AND model NOT IN ?", channelId, disabledNames).
+				Select("enabled").
+				Update("enabled", true).Error; err != nil {
+				return err
+			}
+			return DB.Model(&Ability{}).
+				Where("channel_id = ? AND model IN ?", channelId, disabledNames).
+				Select("enabled").
+				Update("enabled", false).Error
+		}
+	}
+	return DB.Model(&Ability{}).Where("channel_id = ?", channelId).Select("enabled").Update("enabled", true).Error
+}
+
+func UpdateAbilityModelStatus(channelId int, modelName string, enabled bool) error {
+	return DB.Model(&Ability{}).
+		Where("channel_id = ? AND model = ?", channelId, modelName).
+		Select("enabled").
+		Update("enabled", enabled).Error
 }
 
 func UpdateAbilityStatusByTag(tag string, status bool) error {

@@ -23,10 +23,14 @@ import {
   QUOTA_TYPES,
   QUOTA_TYPE_VALUES,
   ENDPOINT_TYPES,
+  CONTEXT_LENGTH_FILTERS,
+  CONTEXT_LENGTH_THRESHOLDS,
+  CAPABILITY_PRIORITY_ORDER,
+  type ContextLengthFilterOption,
   type QuotaTypeOption,
   type SortOption,
 } from '../constants'
-import type { ModelOrder, PricingModel } from '../types'
+import type { ModelCapability, ModelOrder, PricingModel } from '../types'
 import { compileBillingExpression } from './billing-expression/parser'
 import { visitExpression } from './billing-expression/types'
 import {
@@ -58,7 +62,8 @@ export function filterBySearch(
       m.model_name?.toLowerCase().includes(lowerQuery) ||
       m.description?.toLowerCase().includes(lowerQuery) ||
       m.tags?.toLowerCase().includes(lowerQuery) ||
-      m.vendor_name?.toLowerCase().includes(lowerQuery)
+      m.vendor_name?.toLowerCase().includes(lowerQuery) ||
+      m.capabilities?.some((cap) => cap.toLowerCase().includes(lowerQuery))
   )
 }
 
@@ -140,6 +145,50 @@ export function filterByEndpointType(
   return models.filter((m) =>
     m.supported_endpoint_types?.includes(endpointType)
   )
+}
+
+/**
+ * Filter models by capability
+ */
+export function filterByCapability(
+  models: PricingModel[],
+  capability?: string
+): PricingModel[] {
+  if (!capability || capability === FILTER_ALL) return models
+  return models.filter((m) =>
+    m.capabilities?.includes(capability as ModelCapability)
+  )
+}
+
+/**
+ * Filter models by minimum context length tier
+ */
+export function filterByMinContext(
+  models: PricingModel[],
+  minContext?: string
+): PricingModel[] {
+  if (!minContext || minContext === CONTEXT_LENGTH_FILTERS.ALL) return models
+  const threshold =
+    CONTEXT_LENGTH_THRESHOLDS[
+      minContext as Exclude<ContextLengthFilterOption, 'all'>
+    ]
+  if (!threshold) return models
+  return models.filter((m) => (m.context_length ?? 0) >= threshold)
+}
+
+/**
+ * Extract all unique capabilities present across models in priority order
+ */
+export function extractAllCapabilities(
+  models: PricingModel[]
+): ModelCapability[] {
+  const present = new Set<ModelCapability>()
+  for (const model of models) {
+    for (const cap of model.capabilities ?? []) {
+      present.add(cap)
+    }
+  }
+  return CAPABILITY_PRIORITY_ORDER.filter((cap) => present.has(cap))
 }
 
 type SortPriceKind = 'input' | 'output' | 'request'
@@ -270,6 +319,8 @@ export function filterAndSortModels(
     quotaType: string
     endpointType: string
     tag: string
+    capability?: string
+    minContext?: string
     sortBy: string
     modelOrder?: ModelOrder
   }
@@ -280,6 +331,8 @@ export function filterAndSortModels(
   result = filterByQuotaType(result, filters.quotaType)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
+  result = filterByCapability(result, filters.capability)
+  result = filterByMinContext(result, filters.minContext)
   result = sortModels(result, filters.sortBy, filters.modelOrder)
 
   return result

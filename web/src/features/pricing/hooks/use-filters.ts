@@ -26,11 +26,16 @@ import {
   SORT_OPTIONS,
   QUOTA_TYPES,
   ENDPOINT_TYPES,
+  CONTEXT_LENGTH_FILTERS,
   DEFAULT_TOKEN_UNIT,
   VIEW_MODES,
   type ViewMode,
 } from '../constants'
-import { filterAndSortModels, extractAllTags } from '../lib/filters'
+import {
+  filterAndSortModels,
+  extractAllTags,
+  extractAllCapabilities,
+} from '../lib/filters'
 import type { ModelOrder, PricingModel, TokenUnit } from '../types'
 
 type FilterState = {
@@ -41,6 +46,8 @@ type FilterState = {
   quotaType?: string
   endpointType?: string
   tag?: string
+  capability?: string
+  minContext?: string
   tokenUnit?: TokenUnit
   view?: ViewMode
   rechargePrice?: boolean
@@ -63,6 +70,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     quotaType: search.quotaType,
     endpointType: search.endpointType,
     tag: search.tag,
+    capability: search.capability,
+    minContext: search.minContext,
     tokenUnit: search.tokenUnit,
     view: search.view,
     rechargePrice: search.rechargePrice,
@@ -76,6 +85,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL
   const endpointTypeFilter = filterState.endpointType || ENDPOINT_TYPES.ALL
   const tagFilter = filterState.tag || FILTER_ALL
+  const capabilityFilter = filterState.capability || FILTER_ALL
+  const minContextFilter = filterState.minContext || CONTEXT_LENGTH_FILTERS.ALL
   const tokenUnit: TokenUnit =
     filterState.tokenUnit === 'K' ? 'K' : DEFAULT_TOKEN_UNIT
   const viewMode = normalizeViewMode(filterState.view)
@@ -126,6 +137,18 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     (v: string) => updateFilters({ tag: v === FILTER_ALL ? undefined : v }),
     [updateFilters]
   )
+  const setCapabilityFilter = useCallback(
+    (v: string) =>
+      updateFilters({ capability: v === FILTER_ALL ? undefined : v }),
+    [updateFilters]
+  )
+  const setMinContextFilter = useCallback(
+    (v: string) =>
+      updateFilters({
+        minContext: v === CONTEXT_LENGTH_FILTERS.ALL ? undefined : v,
+      }),
+    [updateFilters]
+  )
   const setTokenUnit = useCallback(
     (v: TokenUnit) =>
       updateFilters({ tokenUnit: v === DEFAULT_TOKEN_UNIT ? undefined : v }),
@@ -146,6 +169,11 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     return extractAllTags(models)
   }, [models])
 
+  const availableCapabilities = useMemo(() => {
+    if (!models || models.length === 0) return []
+    return extractAllCapabilities(models)
+  }, [models])
+
   const filteredModels = useMemo(() => {
     if (!models || models.length === 0) return []
 
@@ -156,6 +184,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
       quotaType: quotaTypeFilter,
       endpointType: endpointTypeFilter,
       tag: tagFilter,
+      capability: capabilityFilter,
+      minContext: minContextFilter,
       sortBy,
       modelOrder,
     })
@@ -168,6 +198,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
+    capabilityFilter,
+    minContextFilter,
     sortBy,
   ])
 
@@ -177,8 +209,18 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
       groupFilter !== FILTER_ALL ||
       quotaTypeFilter !== QUOTA_TYPES.ALL ||
       endpointTypeFilter !== ENDPOINT_TYPES.ALL ||
-      tagFilter !== FILTER_ALL,
-    [vendorFilter, groupFilter, quotaTypeFilter, endpointTypeFilter, tagFilter]
+      tagFilter !== FILTER_ALL ||
+      capabilityFilter !== FILTER_ALL ||
+      minContextFilter !== CONTEXT_LENGTH_FILTERS.ALL,
+    [
+      vendorFilter,
+      groupFilter,
+      quotaTypeFilter,
+      endpointTypeFilter,
+      tagFilter,
+      capabilityFilter,
+      minContextFilter,
+    ]
   )
 
   const activeFilterCount = useMemo(
@@ -187,8 +229,18 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
       (groupFilter !== FILTER_ALL ? 1 : 0) +
       (quotaTypeFilter !== QUOTA_TYPES.ALL ? 1 : 0) +
       (endpointTypeFilter !== ENDPOINT_TYPES.ALL ? 1 : 0) +
-      (tagFilter !== FILTER_ALL ? 1 : 0),
-    [vendorFilter, groupFilter, quotaTypeFilter, endpointTypeFilter, tagFilter]
+      (tagFilter !== FILTER_ALL ? 1 : 0) +
+      (capabilityFilter !== FILTER_ALL ? 1 : 0) +
+      (minContextFilter !== CONTEXT_LENGTH_FILTERS.ALL ? 1 : 0),
+    [
+      vendorFilter,
+      groupFilter,
+      quotaTypeFilter,
+      endpointTypeFilter,
+      tagFilter,
+      capabilityFilter,
+      minContextFilter,
+    ]
   )
 
   const clearFilters = useCallback(() => {
@@ -198,6 +250,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
       quotaType: undefined,
       endpointType: undefined,
       tag: undefined,
+      capability: undefined,
+      minContext: undefined,
     })
   }, [updateFilters])
 
@@ -213,6 +267,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     quotaTypeFilter,
     endpointTypeFilter,
     tagFilter,
+    capabilityFilter,
+    minContextFilter,
     tokenUnit,
     viewMode,
     showRechargePrice,
@@ -223,6 +279,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     setQuotaTypeFilter,
     setEndpointTypeFilter,
     setTagFilter,
+    setCapabilityFilter,
+    setMinContextFilter,
     setTokenUnit,
     setViewMode,
     setShowRechargePrice,
@@ -230,6 +288,7 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     hasActiveFilters,
     activeFilterCount,
     availableTags,
+    availableCapabilities,
     clearFilters,
     clearSearch,
   }

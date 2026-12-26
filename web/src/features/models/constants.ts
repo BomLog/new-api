@@ -184,10 +184,110 @@ export function getSyncLocaleOptions(t: TFunction) {
 export function getSyncSourceOptions(t: TFunction) {
   return [
     {
+      label: t('Multi-source Auto (Recommended)'),
+      value: 'auto' as SyncSource,
+      description: t(
+        'Aggregate Official, models.dev, OpenRouter, LiteLLM, and local inference with fuzzy matching.'
+      ),
+      disabled: false,
+    },
+    {
       label: t('Official Repository'),
       value: 'official' as SyncSource,
       description: t('Sync from the public upstream metadata repository.'),
       disabled: false,
     },
+    {
+      label: 'models.dev',
+      value: 'models_dev' as SyncSource,
+      description: t(
+        'Structured context limits, modalities, capabilities, and release dates.'
+      ),
+      disabled: false,
+    },
+    {
+      label: 'OpenRouter',
+      value: 'openrouter' as SyncSource,
+      description: t(
+        'Public model catalog with descriptions, context limits, and supported parameters.'
+      ),
+      disabled: false,
+    },
+    {
+      label: 'LiteLLM',
+      value: 'litellm' as SyncSource,
+      description: t(
+        'Community model specification table including vision, caching, and web search flags.'
+      ),
+      disabled: false,
+    },
+    {
+      label: t('Local Smart Inference (Offline)'),
+      value: 'local' as SyncSource,
+      description: t(
+        'Infer vendor, icon, endpoints, and baseline specs offline from model names.'
+      ),
+      disabled: false,
+    },
+  ] as const
+}
+
+export function getMetadataSourceLabel(t: TFunction, source?: string): string {
+  switch (source) {
+    case 'auto':
+      return t('Multi-source Auto')
+    case 'official':
+      return t('Official Repository')
+    case 'models_dev':
+      return 'models.dev'
+    case 'openrouter':
+      return 'OpenRouter'
+    case 'litellm':
+      return 'LiteLLM'
+    case 'local':
+      return t('Local Inference')
+    default:
+      return source || '—'
+  }
+}
+
+export const CONTEXT_LENGTH_PRESETS = [
+  { label: '32K', value: 32_768 },
+  { label: '128K', value: 128_000 },
+  { label: '200K', value: 200_000 },
+  { label: '1M', value: 1_048_576 },
+] as const
+
+export const MAX_OUTPUT_PRESETS = [
+  { label: '4K', value: 4_096 },
+  { label: '8K', value: 8_192 },
+  { label: '16K', value: 16_384 },
+  { label: '64K', value: 65_536 },
+] as const
+
+export function getModalityOptions(t: TFunction) {
+  return [
+    { value: 'text', label: t('Text') },
+    { value: 'image', label: t('Image') },
+    { value: 'audio', label: t('Audio') },
+    { value: 'video', label: t('Video') },
+    { value: 'file', label: t('File') },
+  ] as const
+}
+
+export function getCapabilityOptions(t: TFunction) {
+  return [
+    { value: 'reasoning', label: t('Reasoning') },
+    { value: 'vision', label: t('Vision') },
+    { value: 'function_calling', label: t('Function calling') },
+    { value: 'tools', label: t('Tools') },
+    { value: 'structured_output', label: t('Structured output') },
+    { value: 'json_mode', label: t('JSON mode') },
+    { value: 'streaming', label: t('Streaming') },
+    { value: 'caching', label: t('Prompt caching') },
+    { value: 'web_search', label: t('Web search') },
+    { value: 'code_interpreter', label: t('Code interpreter') },
+    { value: 'system_prompt', label: t('System prompt') },
+    { value: 'embeddings', label: t('Embeddings') },
   ] as const
 }
