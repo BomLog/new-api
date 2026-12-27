@@ -126,9 +126,21 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     const caps = props.model.capabilities ?? []
     if (caps.length === 0) return []
     const set = new Set(caps)
-    return CAPABILITY_PRIORITY_ORDER.filter((cap) => set.has(cap))
+    const prioritized = CAPABILITY_PRIORITY_ORDER.filter((cap) => set.has(cap))
+    // Deduplicate overlapping aliases on compact cards so higher-signal
+    // capabilities (web search, code interpreter, caching, structured output)
+    // are not crowded out by redundant synonym pairs.
+    const compact = prioritized.filter((cap) => {
+      if (cap === 'tools' && set.has('function_calling')) return false
+      if (cap === 'json_mode' && set.has('structured_output')) return false
+      return true
+    })
+    const highSignal = compact.filter(
+      (cap) => cap !== 'streaming' && cap !== 'system_prompt'
+    )
+    return highSignal.length > 0 ? highSignal : compact
   }, [props.model.capabilities])
-  const visibleCapabilities = orderedCapabilities.slice(0, 3)
+  const visibleCapabilities = orderedCapabilities.slice(0, 4)
   const hiddenCapabilityCount =
     orderedCapabilities.length - visibleCapabilities.length
   const hasCardSpecs = Boolean(
@@ -456,7 +468,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                 <span
                   className='border-border/60 bg-muted/50 text-muted-foreground inline-flex h-5 items-center rounded-md border px-1.5 font-mono text-[10px]'
                   title={orderedCapabilities
-                    .slice(3)
+                    .slice(4)
                     .map((cap) => capabilityLabels[cap] ?? cap)
                     .join(', ')}
                 >

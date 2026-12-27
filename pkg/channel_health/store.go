@@ -19,22 +19,23 @@ import (
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"gorm.io/gorm"
 )
 
 const (
-	minuteBucketSeconds      = int64(60)
-	hourBucketSeconds        = int64(3600)
-	minuteRetentionSeconds   = int64(24 * 3600)
-	hourRetentionSeconds     = int64(7 * 24 * 3600)
-	maxErrorCodesPerBucket   = 32
-	maxSampleMessageRunes    = 180
-	cleanupIntervalRecords   = 512
-	maxHistoricalLogScan     = 10000
-	maxSummaryLogScan        = 2000
-	historicalLogPageSize    = 1000
-	backfillCacheTTL         = 60 * time.Second
-	maxBackfillCacheEntries  = 64
-	otherErrorCodeBucketName = "other"
+	minuteBucketSeconds        = int64(60)
+	fiveMinuteBucketSeconds    = int64(300)
+	hourBucketSeconds          = int64(3600)
+	fineHistorySeconds         = int64(6 * 3600)
+	minuteRetentionSeconds     = int64(24 * 3600)
+	hourRetentionSeconds       = int64(7 * 24 * 3600)
+	maxErrorCodesPerBucket     = 32
+	maxSampleMessageRunes      = 180
+	cleanupIntervalRecords     = 512
+	maxHistoricalErrorLogBatch = 50000
+	historicalBackfillTimeout  = 20 * time.Second
+	historicalErrorBackoff     = 10 * time.Second
+	otherErrorCodeBucketName   = "other"
 )
 
 var statusCodeRegex = regexp.MustCompile(`status_code\s*=\s*(\d{3})`)
@@ -122,6 +123,21 @@ func (b *bucketData) add(sample AttemptSample) {
 	}
 }
 
+func (b *bucketData) addConsumeAggregate(reqCount, sumUseTime, latencyCount, lastTs int64) {
+	if reqCount <= 0 {
+		return
+	}
+	b.requestCount += reqCount
+	b.successCount += reqCount
+	if sumUseTime > 0 && latencyCount > 0 {
+		b.totalLatencyMs += sumUseTime * 1000
+		b.latencyCount += latencyCount
+	}
+	if lastTs > b.lastRequestAt {
+		b.lastRequestAt = lastTs
+	}
+}
+
 func (b *bucketData) mergeFrom(src *bucketData) {
 	if src == nil || src.requestCount == 0 {
 		return
@@ -173,38 +189,55 @@ type modelSeries struct {
 	hourBuckets   map[int64]*bucketData
 }
 
-type backfillCacheKey struct {
-	channelId int
-	window    string
-	startTs   int64
-	endTs     int64
+type historicalConsumeAggRow struct {
+	ChannelId    int    `gorm:"column:channel_id"`
+	ModelName    string `gorm:"column:model_name"`
+	BucketTs     int64  `gorm:"column:bucket_ts"`
+	ReqCount     int64  `gorm:"column:req_count"`
+	SumUseTime   int64  `gorm:"column:sum_use_time"`
+	LatencyCount int64  `gorm:"column:latency_count"`
+	LastTs       int64  `gorm:"column:last_ts"`
 }
 
-type backfillCacheEntry struct {
-	expiresAt time.Time
-	samples   []AttemptSample
+type historicalErrorLogRow struct {
+	ChannelId int    `gorm:"column:channel_id"`
+	ModelName string `gorm:"column:model_name"`
+	UseTime   int    `gorm:"column:use_time"`
+	CreatedAt int64  `gorm:"column:created_at"`
+	Content   string `gorm:"column:content"`
+	Other     string `gorm:"column:other"`
+}
+
+type errorLogOtherMeta struct {
+	StatusCode any    `json:"status_code"`
+	ErrorCode  string `json:"error_code"`
+	ErrorType  string `json:"error_type"`
 }
 
 type Store struct {
 	mu               sync.RWMutex
 	channels         map[int]map[string]*modelSeries
+	histChannels     map[int]map[string]*modelSeries
+	histDB           *gorm.DB
+	histCoveredFrom  int64
+	histLastErrAt    time.Time
+	histFillCh       chan struct{}
 	processStartedAt int64
 	recordOps        int64
 	nowFunc          func() time.Time
-
-	backfillMu    sync.Mutex
-	backfillCache map[backfillCacheKey]backfillCacheEntry
 }
 
 func NewStore(nowFunc func() time.Time) *Store {
 	if nowFunc == nil {
 		nowFunc = time.Now
 	}
+	startedAt := nowFunc().Unix()
 	return &Store{
 		channels:         make(map[int]map[string]*modelSeries),
-		processStartedAt: nowFunc().Unix(),
+		histChannels:     make(map[int]map[string]*modelSeries),
+		histCoveredFrom:  startedAt,
+		processStartedAt: startedAt,
 		nowFunc:          nowFunc,
-		backfillCache:    make(map[backfillCacheKey]backfillCacheEntry),
 	}
 }
 
@@ -317,7 +350,12 @@ func (s *Store) Record(sample AttemptSample) {
 func (s *Store) pruneLocked(nowTs int64) {
 	minCutoff := alignBucket(nowTs-minuteRetentionSeconds, minuteBucketSeconds)
 	hourCutoff := alignBucket(nowTs-hourRetentionSeconds, hourBucketSeconds)
-	for channelId, models := range s.channels {
+	pruneChannelSeriesMap(s.channels, minCutoff, hourCutoff)
+	pruneChannelSeriesMap(s.histChannels, minCutoff, hourCutoff)
+}
+
+func pruneChannelSeriesMap(channels map[int]map[string]*modelSeries, minCutoff, hourCutoff int64) {
+	for channelId, models := range channels {
 		for modelName, series := range models {
 			for ts := range series.minuteBuckets {
 				if ts < minCutoff {
@@ -334,7 +372,7 @@ func (s *Store) pruneLocked(nowTs int64) {
 			}
 		}
 		if len(models) == 0 {
-			delete(s.channels, channelId)
+			delete(channels, channelId)
 		}
 	}
 }
@@ -359,19 +397,10 @@ func (s *Store) QueryChannelHealthInLocation(ctx context.Context, channel *model
 	}
 	disabledModels := channel.GetDisabledModels()
 
-	perModelBuckets := s.snapshotChannelBuckets(channel.Id, spec, alignedStart, endTs)
-
-	hasBackfill := false
 	if startTs < s.processStartedAt && model.LOG_DB != nil {
-		backfillEnd := min(endTs, s.processStartedAt-1)
-		if backfillEnd >= startTs {
-			samples := s.loadHistoricalSamples(ctx, channel.Id, spec.Name, startTs, backfillEnd, role, maxHistoricalLogScan)
-			if len(samples) > 0 {
-				hasBackfill = true
-				mergeSamplesIntoBuckets(perModelBuckets, samples, spec.BucketSeconds)
-			}
-		}
+		s.ensureHistoricalLoaded(ctx, startTs)
 	}
+	perModelBuckets, hasBackfill := s.snapshotChannelBuckets(channel.Id, spec, alignedStart, endTs, true)
 
 	allModelNames := make([]string, 0, len(configuredModels)+len(perModelBuckets))
 	allModelNames = append(allModelNames, configuredModels...)
@@ -526,32 +555,35 @@ func (s *Store) QueryChannelsSummaryInLocation(ctx context.Context, channelIds [
 	windowHours := float64(windowSeconds) / 3600.0
 	windowMinutes := float64(windowSeconds) / 60.0
 
+	if startTs < s.processStartedAt && model.LOG_DB != nil {
+		s.ensureHistoricalLoaded(ctx, startTs)
+	}
+
 	result := make(map[int]ChannelHealthSummary, len(channelIds))
 	for _, channelId := range channelIds {
 		if channelId <= 0 {
 			continue
 		}
-		perModelBuckets := s.snapshotChannelBuckets(channelId, spec, alignedStart, endTs)
-		if startTs < s.processStartedAt && model.LOG_DB != nil {
-			backfillEnd := min(endTs, s.processStartedAt-1)
-			if backfillEnd >= startTs {
-				samples := s.loadHistoricalSamples(ctx, channelId, spec.Name, startTs, backfillEnd, role, maxSummaryLogScan)
-				if len(samples) > 0 {
-					mergeSamplesIntoBuckets(perModelBuckets, samples, spec.BucketSeconds)
-				}
-			}
-		}
+		perModelBuckets, _ := s.snapshotChannelBuckets(channelId, spec, alignedStart, endTs, true)
 
 		overall := &bucketData{}
+		overallTimeline := make([]timelineAccumulator, spec.TimelineBuckets)
 		activeModels := 0
 		unhealthyModels := 0
 		degradedModels := 0
 
 		for _, buckets := range perModelBuckets {
 			modelAgg := &bucketData{}
-			for _, b := range buckets {
+			for bucketTs, b := range buckets {
 				modelAgg.mergeFrom(b)
 				overall.mergeFrom(b)
+
+				idx := timelineSlotIndex(bucketTs, startTs, endTs, spec.TimelineBuckets)
+				if idx >= 0 && idx < spec.TimelineBuckets {
+					overallTimeline[idx].requests += b.requestCount
+					overallTimeline[idx].success += b.successCount
+					overallTimeline[idx].errors += b.errorCount
+				}
 			}
 			if modelAgg.requestCount > 0 {
 				activeModels++
@@ -578,8 +610,12 @@ func (s *Store) QueryChannelsSummaryInLocation(ctx context.Context, channelIds [
 			LastErrorAt:     overall.lastErrorAt,
 		}
 		if overall.requestCount > 0 {
+			summary.Timeline = finalizeTimeline(startTs, endTs, overallTimeline)
 			summary.SuccessRate = roundRatio(float64(overall.successCount) / float64(overall.requestCount))
 			summary.ErrorRate = roundRatio(float64(overall.errorCount) / float64(overall.requestCount))
+		}
+		if overall.latencyCount > 0 {
+			summary.AvgLatencyMs = overall.totalLatencyMs / overall.latencyCount
 		}
 		if len(overall.errors) > 0 {
 			top := buildErrorCodeStats(overall.errors, overall.errorCount, windowHours, windowMinutes, nil)
@@ -608,16 +644,10 @@ func (s *Store) QueryEvaluationSnapshot(ctx context.Context, channel *model.Chan
 	channelResetAt := channel.GetHealthBanResetAt()
 	modelResetMap := channel.GetModelBanResetMap()
 
-	perModelBuckets := s.snapshotChannelBuckets(channel.Id, spec, alignedStart, endTs)
 	if includeHistorical && startTs < s.processStartedAt && model.LOG_DB != nil {
-		backfillEnd := min(endTs, s.processStartedAt-1)
-		if backfillEnd >= startTs {
-			samples := s.loadHistoricalSamples(ctx, channel.Id, spec.Name, startTs, backfillEnd, role, maxHistoricalLogScan)
-			if len(samples) > 0 {
-				mergeSamplesIntoBuckets(perModelBuckets, samples, spec.BucketSeconds)
-			}
-		}
+		s.ensureHistoricalLoaded(ctx, startTs)
 	}
+	perModelBuckets, _ := s.snapshotChannelBuckets(channel.Id, spec, alignedStart, endTs, includeHistorical)
 
 	channelMinBucketTs := effectiveMinBucketTs(startTs, channelResetAt, spec.BucketSeconds)
 	var channelTotal, channelSuccess, channelErrors int64
@@ -678,211 +708,336 @@ func effectiveMinBucketTs(windowStartTs, resetAt, bucketSeconds int64) int64 {
 	return alignedReset
 }
 
-func (s *Store) snapshotChannelBuckets(channelId int, spec WindowSpec, alignedStart, endTs int64) map[string]map[int64]*bucketData {
+func (s *Store) snapshotChannelBuckets(channelId int, spec WindowSpec, alignedStart, endTs int64, includeHistorical bool) (map[string]map[int64]*bucketData, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	out := make(map[string]map[int64]*bucketData)
-	models := s.channels[channelId]
-	if len(models) == 0 {
-		return out
+	hasHistorical := false
+
+	mergeSeries := func(models map[string]*modelSeries, isHistorical bool) {
+		for modelName, series := range models {
+			srcBuckets := series.minuteBuckets
+			if spec.UseHourBuckets {
+				srcBuckets = series.hourBuckets
+			}
+			for ts, b := range srcBuckets {
+				if ts < alignedStart || ts > endTs || b.requestCount == 0 {
+					continue
+				}
+				if isHistorical {
+					hasHistorical = true
+				}
+				dstMap := out[modelName]
+				if dstMap == nil {
+					dstMap = make(map[int64]*bucketData)
+					out[modelName] = dstMap
+				}
+				dst := dstMap[ts]
+				if dst == nil {
+					dst = &bucketData{}
+					dstMap[ts] = dst
+				}
+				dst.mergeFrom(b)
+			}
+		}
 	}
 
-	for modelName, series := range models {
-		srcBuckets := series.minuteBuckets
-		if spec.UseHourBuckets {
-			srcBuckets = series.hourBuckets
-		}
-		for ts, b := range srcBuckets {
-			if ts < alignedStart || ts > endTs || b.requestCount == 0 {
-				continue
-			}
-			dstMap := out[modelName]
-			if dstMap == nil {
-				dstMap = make(map[int64]*bucketData)
-				out[modelName] = dstMap
-			}
-			copied := &bucketData{}
-			copied.mergeFrom(b)
-			dstMap[ts] = copied
-		}
+	if len(s.channels[channelId]) > 0 {
+		mergeSeries(s.channels[channelId], false)
 	}
-	return out
+	if includeHistorical && s.histDB == model.LOG_DB && len(s.histChannels[channelId]) > 0 {
+		mergeSeries(s.histChannels[channelId], true)
+	}
+	return out, hasHistorical
 }
 
-func (s *Store) loadHistoricalSamples(ctx context.Context, channelId int, windowName string, startTs, endTs int64, role int, limit int) []AttemptSample {
-	if model.LOG_DB == nil || channelId <= 0 || endTs < startTs {
-		return nil
+// ensureHistoricalLoaded populates immutable pre-startup historical buckets
+// across all channels in a single deduplicated pass over the logs table using
+// the existing (created_at, type) index. Because logs strictly older than
+// processStartedAt never change, each covered time range is queried at most
+// once per process lifetime.
+func (s *Store) ensureHistoricalLoaded(ctx context.Context, needStartTs int64) {
+	db := model.LOG_DB
+	if db == nil || needStartTs >= s.processStartedAt {
+		return
 	}
-	// Align cache key to 60s boundaries so repeated polls share the backfill snapshot.
-	key := backfillCacheKey{
-		channelId: channelId,
-		window:    windowName,
-		startTs:   alignBucket(startTs, 60),
-		endTs:     endTs,
+	minRetentionStart := max(alignBucket(s.processStartedAt-hourRetentionSeconds, hourBucketSeconds), 0)
+	if needStartTs < minRetentionStart {
+		needStartTs = minRetentionStart
 	}
-	now := s.nowFunc()
-	s.backfillMu.Lock()
-	if cached, ok := s.backfillCache[key]; ok && now.Before(cached.expiresAt) {
-		s.backfillMu.Unlock()
-		return cached.samples
+	alignedNeed := alignBucket(needStartTs, hourBucketSeconds)
+	if alignedNeed < minRetentionStart {
+		alignedNeed = minRetentionStart
 	}
-	s.backfillMu.Unlock()
 
-	samples := make([]AttemptSample, 0, 64)
-	filter := model.LogFilter{
-		Channel:        channelId,
-		StartTimestamp: startTs,
-		EndTimestamp:   endTs,
-	}
-	for offset := 0; offset < limit; offset += historicalLogPageSize {
-		if ctx != nil && ctx.Err() != nil {
-			return nil
+	for {
+		s.mu.Lock()
+		if s.histDB != db {
+			s.histDB = db
+			s.histChannels = make(map[int]map[string]*modelSeries)
+			s.histCoveredFrom = s.processStartedAt
+			s.histLastErrAt = time.Time{}
 		}
-		pageSize := min(historicalLogPageSize, limit-offset)
-		logs, _, err := model.GetAllLogs(filter, offset, pageSize)
+		if s.histCoveredFrom <= alignedNeed {
+			s.mu.Unlock()
+			return
+		}
+		if !s.histLastErrAt.IsZero() && s.nowFunc().Sub(s.histLastErrAt) < historicalErrorBackoff {
+			s.mu.Unlock()
+			return
+		}
+		if s.histFillCh != nil {
+			waitCh := s.histFillCh
+			s.mu.Unlock()
+			if ctx == nil {
+				<-waitCh
+				continue
+			}
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+
+		fillCh := make(chan struct{})
+		s.histFillCh = fillCh
+		fetchStart := alignedNeed
+		fetchEnd := s.histCoveredFrom - 1
+		s.mu.Unlock()
+
+		loaded, err := s.fetchHistoricalRange(db, fetchStart, fetchEnd)
+
+		s.mu.Lock()
 		if err != nil {
-			return nil
-		}
-		if role >= common.RoleRootUser {
-			model.FormatRootLogs(logs)
+			s.histLastErrAt = s.nowFunc()
 		} else {
-			model.FormatAdminLogs(logs)
-		}
-		for _, log := range logs {
-			if log == nil || (log.Type != model.LogTypeConsume && log.Type != model.LogTypeError) {
-				continue
-			}
-			if sample, ok := sampleFromLog(log); ok {
-				samples = append(samples, sample)
+			if s.histDB == db {
+				mergeChannelSeriesMap(s.histChannels, loaded)
+				if fetchStart < s.histCoveredFrom {
+					s.histCoveredFrom = fetchStart
+				}
+				s.histLastErrAt = time.Time{}
 			}
 		}
-		if len(logs) < pageSize {
-			break
-		}
+		s.histFillCh = nil
+		close(fillCh)
+		s.mu.Unlock()
+		return
 	}
-
-	s.backfillMu.Lock()
-	if len(s.backfillCache) >= maxBackfillCacheEntries {
-		for k, v := range s.backfillCache {
-			if !now.Before(v.expiresAt) {
-				delete(s.backfillCache, k)
-			}
-		}
-		if len(s.backfillCache) >= maxBackfillCacheEntries {
-			clear(s.backfillCache)
-		}
-	}
-	s.backfillCache[key] = backfillCacheEntry{
-		expiresAt: now.Add(backfillCacheTTL),
-		samples:   samples,
-	}
-	s.backfillMu.Unlock()
-
-	return samples
 }
 
-func sampleFromLog(log *model.Log) (AttemptSample, bool) {
-	if log == nil || log.ChannelId <= 0 {
+func (s *Store) fetchHistoricalRange(db *gorm.DB, fetchStart, fetchEnd int64) (map[int]map[string]*modelSeries, error) {
+	if db == nil || fetchEnd < fetchStart {
+		return nil, nil
+	}
+	queryCtx, cancel := context.WithTimeout(context.Background(), historicalBackfillTimeout)
+	defer cancel()
+
+	loaded := make(map[int]map[string]*modelSeries)
+	fineCutoff := max(alignBucket(s.processStartedAt-fineHistorySeconds, hourBucketSeconds), 0)
+	dayCutoff := max(alignBucket(s.processStartedAt-minuteRetentionSeconds, hourBucketSeconds), 0)
+
+	// 1. Aggregate consume logs (type = 2) inside the DB without scanning content/other.
+	// Use 60s buckets for the most recent 6h before startup, 300s for 6h..24h, and 3600s for 24h..7d.
+	type aggRange struct {
+		start         int64
+		end           int64
+		bucketSeconds int64
+		fillMinute    bool
+	}
+	ranges := []aggRange{
+		{start: max(fetchStart, fineCutoff), end: fetchEnd, bucketSeconds: minuteBucketSeconds, fillMinute: true},
+		{start: max(fetchStart, dayCutoff), end: min(fetchEnd, fineCutoff-1), bucketSeconds: fiveMinuteBucketSeconds, fillMinute: true},
+		{start: fetchStart, end: min(fetchEnd, dayCutoff-1), bucketSeconds: hourBucketSeconds, fillMinute: false},
+	}
+	for _, r := range ranges {
+		if r.end < r.start {
+			continue
+		}
+		if err := loadHistoricalConsumeAggregates(queryCtx, db, loaded, r.start, r.end, r.bucketSeconds, r.fillMinute); err != nil {
+			return nil, err
+		}
+	}
+
+	// 2. Stream only error logs (type = 5) with minimal column projection for error code breakdowns.
+	if err := loadHistoricalErrorLogs(queryCtx, db, loaded, fetchStart, fetchEnd, dayCutoff); err != nil {
+		return nil, err
+	}
+	return loaded, nil
+}
+
+func loadHistoricalConsumeAggregates(
+	ctx context.Context,
+	db *gorm.DB,
+	dst map[int]map[string]*modelSeries,
+	startTs, endTs, bucketSeconds int64,
+	fillMinute bool,
+) error {
+	var bucketExpr string
+	switch bucketSeconds {
+	case minuteBucketSeconds:
+		bucketExpr = "created_at - (created_at % 60)"
+	case fiveMinuteBucketSeconds:
+		bucketExpr = "created_at - (created_at % 300)"
+	default:
+		bucketExpr = "created_at - (created_at % 3600)"
+	}
+
+	var rows []historicalConsumeAggRow
+	err := db.WithContext(ctx).
+		Table("logs").
+		Select(
+			"channel_id, model_name, "+bucketExpr+" AS bucket_ts, "+
+				"COUNT(*) AS req_count, "+
+				"COALESCE(SUM(CASE WHEN use_time > 0 THEN use_time ELSE 0 END), 0) AS sum_use_time, "+
+				"COALESCE(SUM(CASE WHEN use_time > 0 THEN 1 ELSE 0 END), 0) AS latency_count, "+
+				"MAX(created_at) AS last_ts",
+		).
+		Where("created_at >= ? AND created_at <= ? AND type = ? AND channel_id > 0 AND model_name <> ''", startTs, endTs, model.LogTypeConsume).
+		Group("channel_id, model_name, " + bucketExpr).
+		Find(&rows).Error
+	if err != nil {
+		return err
+	}
+
+	for _, row := range rows {
+		if row.ChannelId <= 0 || row.ReqCount <= 0 {
+			continue
+		}
+		modelName := strings.TrimSpace(row.ModelName)
+		if modelName == "" {
+			continue
+		}
+		series := ensureModelSeries(dst, row.ChannelId, modelName)
+		if fillMinute {
+			mb := ensureBucket(series.minuteBuckets, row.BucketTs)
+			mb.addConsumeAggregate(row.ReqCount, row.SumUseTime, row.LatencyCount, row.LastTs)
+		}
+		hourTs := alignBucket(row.BucketTs, hourBucketSeconds)
+		hb := ensureBucket(series.hourBuckets, hourTs)
+		hb.addConsumeAggregate(row.ReqCount, row.SumUseTime, row.LatencyCount, row.LastTs)
+	}
+	return nil
+}
+
+func loadHistoricalErrorLogs(
+	ctx context.Context,
+	db *gorm.DB,
+	dst map[int]map[string]*modelSeries,
+	startTs, endTs, minuteCutoff int64,
+) error {
+	rows, err := db.WithContext(ctx).
+		Table("logs").
+		Select("channel_id, model_name, use_time, created_at, content, other").
+		Where("created_at >= ? AND created_at <= ? AND type = ? AND channel_id > 0 AND model_name <> ''", startTs, endTs, model.LogTypeError).
+		Order("created_at DESC").
+		Limit(maxHistoricalErrorLogBatch).
+		Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var row historicalErrorLogRow
+		if err := db.ScanRows(rows, &row); err != nil {
+			return err
+		}
+		sample, ok := sampleFromErrorLogRow(row)
+		if !ok {
+			continue
+		}
+		series := ensureModelSeries(dst, sample.ChannelId, sample.Model)
+		if sample.Timestamp >= minuteCutoff {
+			minTs := alignBucket(sample.Timestamp, minuteBucketSeconds)
+			ensureBucket(series.minuteBuckets, minTs).add(sample)
+		}
+		hourTs := alignBucket(sample.Timestamp, hourBucketSeconds)
+		ensureBucket(series.hourBuckets, hourTs).add(sample)
+	}
+	return rows.Err()
+}
+
+func sampleFromErrorLogRow(row historicalErrorLogRow) (AttemptSample, bool) {
+	if row.ChannelId <= 0 {
 		return AttemptSample{}, false
 	}
-	modelName := strings.TrimSpace(log.ModelName)
+	modelName := strings.TrimSpace(row.ModelName)
 	if modelName == "" {
 		return AttemptSample{}, false
 	}
 
-	var other map[string]any
-	if strings.TrimSpace(log.Other) != "" {
-		_ = common.UnmarshalJsonStr(log.Other, &other)
+	var meta errorLogOtherMeta
+	if strings.TrimSpace(row.Other) != "" {
+		_ = common.UnmarshalJsonStr(row.Other, &meta)
+	}
+	statusCode := extractIntField(meta.StatusCode)
+	if statusCode == 0 && row.Content != "" {
+		if match := statusCodeRegex.FindStringSubmatch(row.Content); len(match) == 2 {
+			statusCode, _ = strconv.Atoi(match[1])
+		}
+	}
+	if isIgnoredClientError(statusCode, meta.ErrorCode, meta.ErrorType) {
+		return AttemptSample{}, false
 	}
 
 	latencyMs := int64(0)
-	if log.UseTime > 0 {
-		latencyMs = int64(log.UseTime) * 1000
+	if row.UseTime > 0 {
+		latencyMs = int64(row.UseTime) * 1000
 	}
-
-	if log.Type == model.LogTypeConsume {
-		if emptyFailure, _ := other["empty_failure"].(bool); emptyFailure {
-			return AttemptSample{
-				ChannelId:    log.ChannelId,
-				Model:        modelName,
-				Success:      false,
-				LatencyMs:    latencyMs,
-				StatusCode:   0,
-				ErrorCode:    "empty_failure",
-				ErrorType:    "stream_error",
-				ErrorMessage: "Empty upstream response",
-				Timestamp:    log.CreatedAt,
-			}, true
-		}
-		if ss, ok := other["stream_status"].(map[string]any); ok {
-			if status, _ := ss["status"].(string); status == "error" {
-				reason, _ := ss["end_reason"].(string)
-				endErr, _ := ss["end_error"].(string)
-				return AttemptSample{
-					ChannelId:    log.ChannelId,
-					Model:        modelName,
-					Success:      false,
-					LatencyMs:    latencyMs,
-					StatusCode:   0,
-					ErrorCode:    normalizeStreamErrorCode("", reason),
-					ErrorType:    "stream_error",
-					ErrorMessage: truncateMessage(common.PublicErrorText(endErr)),
-					Timestamp:    log.CreatedAt,
-				}, true
-			}
-		}
-		return AttemptSample{
-			ChannelId: log.ChannelId,
-			Model:     modelName,
-			Success:   true,
-			LatencyMs: latencyMs,
-			Timestamp: log.CreatedAt,
-		}, true
-	}
-
-	if log.Type == model.LogTypeError {
-		statusCode := extractIntField(other["status_code"])
-		errorCode, _ := other["error_code"].(string)
-		errorType, _ := other["error_type"].(string)
-		if statusCode == 0 {
-			if match := statusCodeRegex.FindStringSubmatch(log.Content); len(match) == 2 {
-				statusCode, _ = strconv.Atoi(match[1])
-			}
-		}
-		if isIgnoredClientError(statusCode, errorCode, errorType) {
-			return AttemptSample{}, false
-		}
-		return AttemptSample{
-			ChannelId:    log.ChannelId,
-			Model:        modelName,
-			Success:      false,
-			LatencyMs:    latencyMs,
-			StatusCode:   statusCode,
-			ErrorCode:    normalizeErrorCode(statusCode, errorCode, errorType),
-			ErrorType:    strings.TrimSpace(errorType),
-			ErrorMessage: truncateMessage(common.PublicErrorText(log.Content)),
-			Timestamp:    log.CreatedAt,
-		}, true
-	}
-
-	return AttemptSample{}, false
+	return AttemptSample{
+		ChannelId:    row.ChannelId,
+		Model:        modelName,
+		Success:      false,
+		LatencyMs:    latencyMs,
+		StatusCode:   statusCode,
+		ErrorCode:    normalizeErrorCode(statusCode, meta.ErrorCode, meta.ErrorType),
+		ErrorType:    strings.TrimSpace(meta.ErrorType),
+		ErrorMessage: truncateMessage(common.PublicErrorText(row.Content)),
+		Timestamp:    row.CreatedAt,
+	}, true
 }
 
-func mergeSamplesIntoBuckets(dst map[string]map[int64]*bucketData, samples []AttemptSample, bucketSeconds int64) {
-	for _, sample := range samples {
-		ts := alignBucket(sample.Timestamp, bucketSeconds)
-		modelMap := dst[sample.Model]
-		if modelMap == nil {
-			modelMap = make(map[int64]*bucketData)
-			dst[sample.Model] = modelMap
+func ensureModelSeries(channels map[int]map[string]*modelSeries, channelId int, modelName string) *modelSeries {
+	models := channels[channelId]
+	if models == nil {
+		models = make(map[string]*modelSeries)
+		channels[channelId] = models
+	}
+	series := models[modelName]
+	if series == nil {
+		series = &modelSeries{
+			minuteBuckets: make(map[int64]*bucketData),
+			hourBuckets:   make(map[int64]*bucketData),
 		}
-		b := modelMap[ts]
-		if b == nil {
-			b = &bucketData{}
-			modelMap[ts] = b
+		models[modelName] = series
+	}
+	return series
+}
+
+func ensureBucket(buckets map[int64]*bucketData, ts int64) *bucketData {
+	b := buckets[ts]
+	if b == nil {
+		b = &bucketData{}
+		buckets[ts] = b
+	}
+	return b
+}
+
+func mergeChannelSeriesMap(dst, src map[int]map[string]*modelSeries) {
+	for channelId, models := range src {
+		for modelName, srcSeries := range models {
+			dstSeries := ensureModelSeries(dst, channelId, modelName)
+			for ts, b := range srcSeries.minuteBuckets {
+				ensureBucket(dstSeries.minuteBuckets, ts).mergeFrom(b)
+			}
+			for ts, b := range srcSeries.hourBuckets {
+				ensureBucket(dstSeries.hourBuckets, ts).mergeFrom(b)
+			}
 		}
-		b.add(sample)
 	}
 }
 

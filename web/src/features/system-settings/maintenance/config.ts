@@ -16,10 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  type CustomNavButton,
-  parseCustomNavButtons,
-} from '@/lib/nav-modules'
+import { type CustomNavButton, parseCustomNavButtons } from '@/lib/nav-modules'
 
 export type HeaderNavAccessConfig = {
   enabled: boolean
@@ -31,6 +28,7 @@ export type HeaderNavModulesConfig = {
   console: boolean
   pricing: HeaderNavAccessConfig
   rankings: HeaderNavAccessConfig
+  status: boolean
   docs: boolean
   about: boolean
   customButtons: CustomNavButton[]
@@ -55,6 +53,7 @@ export const HEADER_NAV_DEFAULT: HeaderNavModulesConfig = {
     enabled: true,
     requireAuth: false,
   },
+  status: true,
   docs: true,
   about: true,
   customButtons: [],

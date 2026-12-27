@@ -1225,182 +1225,17 @@ func synthesizeDescription(modelName, vendorName string, specs model.ModelSpecs,
 }
 
 // inferLocalMetadata produces high-signal offline metadata from model naming
-// conventions and known model family defaults.
+// conventions and calibrated model family defaults.
 func inferLocalMetadata(modelName string, locale string) (model.MetadataValues, model.Vendor, bool) {
 	trimmed := strings.TrimSpace(modelName)
 	if trimmed == "" {
 		return model.MetadataValues{}, model.Vendor{}, false
 	}
-	lower := strings.ToLower(trimmed)
 	vendorSpec := inferVendorFromModelName(trimmed)
 	endpoints := inferDefaultEndpoints(trimmed, vendorSpec.Name)
+	specs := model.InferDefaultModelSpecs(trimmed)
 
-	specs := model.ModelSpecs{
-		ParameterCount: extractParameterCount(trimmed),
-	}
-
-	switch {
-	case strings.Contains(lower, "embedding") || strings.Contains(lower, "embed-") || strings.HasPrefix(lower, "bge-") || strings.Contains(lower, "/bge-"):
-		specs.InputModalities = []string{"text"}
-		specs.Capabilities = []string{"embeddings"}
-		if strings.Contains(lower, "text-embedding-3") || strings.Contains(lower, "text-embedding-ada") {
-			specs.ContextLength = 8191
-		}
-	case strings.Contains(lower, "rerank"):
-		specs.InputModalities = []string{"text"}
-	case strings.Contains(lower, "dall-e") || strings.Contains(lower, "gpt-image") || strings.Contains(lower, "imagen") || strings.Contains(lower, "flux") || strings.Contains(lower, "seedream") || strings.Contains(lower, "cogview") || strings.Contains(lower, "wanx") || strings.Contains(lower, "midjourney") || strings.HasPrefix(lower, "mj_"):
-		specs.InputModalities = []string{"text"}
-		specs.OutputModalities = []string{"image"}
-	case strings.Contains(lower, "whisper") || strings.Contains(lower, "transcribe"):
-		specs.InputModalities = []string{"audio"}
-		specs.OutputModalities = []string{"text"}
-	case strings.Contains(lower, "tts-") || strings.Contains(lower, "cosyvoice"):
-		specs.InputModalities = []string{"text"}
-		specs.OutputModalities = []string{"audio"}
-	case strings.Contains(lower, "sora") || strings.Contains(lower, "veo") || strings.Contains(lower, "kling") || strings.Contains(lower, "seedance") || strings.Contains(lower, "cogvideo"):
-		specs.InputModalities = []string{"text", "image"}
-		specs.OutputModalities = []string{"video"}
-	default:
-		specs.InputModalities = []string{"text"}
-		specs.OutputModalities = []string{"text"}
-		specs.Capabilities = []string{"streaming", "system_prompt"}
-
-		switch {
-		case strings.Contains(lower, "claude-opus-4") || strings.Contains(lower, "claude-sonnet-4") || strings.Contains(lower, "claude-4"):
-			specs.ContextLength = 200000
-			specs.MaxOutputTokens = 64000
-			specs.InputModalities = []string{"text", "image", "file"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "reasoning", "caching", "structured_output")
-		case strings.Contains(lower, "claude-3-7") || strings.Contains(lower, "claude-3.7"):
-			specs.ContextLength = 200000
-			specs.MaxOutputTokens = 64000
-			specs.InputModalities = []string{"text", "image", "file"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "reasoning", "caching")
-		case strings.Contains(lower, "claude-3-5") || strings.Contains(lower, "claude-3.5") || strings.Contains(lower, "claude-haiku-4"):
-			specs.ContextLength = 200000
-			specs.MaxOutputTokens = 8192
-			specs.InputModalities = []string{"text", "image", "file"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "caching")
-		case strings.Contains(lower, "claude"):
-			specs.ContextLength = 200000
-			specs.MaxOutputTokens = 4096
-			specs.InputModalities = []string{"text", "image"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools")
-
-		case strings.Contains(lower, "gpt-5"):
-			specs.ContextLength = 400000
-			specs.MaxOutputTokens = 128000
-			specs.InputModalities = []string{"text", "image", "file"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "reasoning", "structured_output", "json_mode", "caching")
-		case strings.Contains(lower, "gpt-4.1") || strings.Contains(lower, "gpt-4-1"):
-			specs.ContextLength = 1047576
-			specs.MaxOutputTokens = 32768
-			specs.InputModalities = []string{"text", "image"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "structured_output", "json_mode", "caching")
-		case strings.Contains(lower, "gpt-4o"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 16384
-			specs.InputModalities = []string{"text", "image"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "structured_output", "json_mode", "caching")
-		case matchesTokenPrefix(lower, "o3") || matchesTokenPrefix(lower, "o4") || matchesTokenPrefix(lower, "o1"):
-			specs.ContextLength = 200000
-			specs.MaxOutputTokens = 100000
-			specs.InputModalities = []string{"text", "image"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "reasoning", "structured_output", "json_mode")
-		case strings.Contains(lower, "gpt-4"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 4096
-			specs.Capabilities = append(specs.Capabilities, "function_calling", "tools", "json_mode")
-
-		case strings.Contains(lower, "gemini-2.5") || strings.Contains(lower, "gemini-2-5") || strings.Contains(lower, "gemini-3"):
-			specs.ContextLength = 1048576
-			specs.MaxOutputTokens = 65536
-			specs.InputModalities = []string{"text", "image", "audio", "video", "file"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "reasoning", "structured_output", "json_mode", "caching")
-		case strings.Contains(lower, "gemini-2.0") || strings.Contains(lower, "gemini-2-0") || strings.Contains(lower, "gemini-1.5") || strings.Contains(lower, "gemini-1-5"):
-			specs.ContextLength = 1048576
-			specs.MaxOutputTokens = 8192
-			specs.InputModalities = []string{"text", "image", "audio", "video", "file"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "structured_output", "json_mode", "caching")
-		case strings.Contains(lower, "gemini"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 8192
-			specs.InputModalities = []string{"text", "image"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools")
-
-		case strings.Contains(lower, "deepseek-r1") || strings.Contains(lower, "deepseek-reasoner"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 65536
-			specs.Capabilities = append(specs.Capabilities, "reasoning", "caching")
-		case strings.Contains(lower, "deepseek"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 8192
-			specs.Capabilities = append(specs.Capabilities, "function_calling", "tools", "json_mode", "caching")
-
-		case strings.Contains(lower, "qwq") || strings.Contains(lower, "qvq"):
-			specs.ContextLength = 131072
-			specs.MaxOutputTokens = 32768
-			specs.Capabilities = append(specs.Capabilities, "reasoning", "function_calling", "tools")
-		case strings.Contains(lower, "qwen3") || strings.Contains(lower, "qwen-3"):
-			specs.ContextLength = 131072
-			specs.MaxOutputTokens = 16384
-			specs.Capabilities = append(specs.Capabilities, "reasoning", "function_calling", "tools", "json_mode")
-		case strings.Contains(lower, "qwen"):
-			specs.ContextLength = 131072
-			specs.MaxOutputTokens = 8192
-			specs.Capabilities = append(specs.Capabilities, "function_calling", "tools", "json_mode")
-
-		case strings.Contains(lower, "grok-4") || strings.Contains(lower, "grok-3"):
-			specs.ContextLength = 131072
-			specs.MaxOutputTokens = 16384
-			specs.InputModalities = []string{"text", "image"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools", "reasoning", "structured_output")
-		case strings.Contains(lower, "grok"):
-			specs.ContextLength = 131072
-			specs.MaxOutputTokens = 8192
-			specs.Capabilities = append(specs.Capabilities, "function_calling", "tools")
-
-		case strings.Contains(lower, "glm-4") || strings.Contains(lower, "glm-5"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 8192
-			specs.Capabilities = append(specs.Capabilities, "function_calling", "tools", "json_mode")
-		case strings.Contains(lower, "kimi") || strings.Contains(lower, "moonshot"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 16384
-			specs.Capabilities = append(specs.Capabilities, "function_calling", "tools", "json_mode")
-		case strings.Contains(lower, "llama-4") || strings.Contains(lower, "llama4"):
-			specs.ContextLength = 131072
-			specs.MaxOutputTokens = 16384
-			specs.InputModalities = []string{"text", "image"}
-			specs.Capabilities = append(specs.Capabilities, "vision", "function_calling", "tools")
-		case strings.Contains(lower, "llama-3") || strings.Contains(lower, "llama3"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 8192
-			specs.Capabilities = append(specs.Capabilities, "function_calling", "tools")
-		case strings.Contains(lower, "sonar"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 8192
-			specs.Capabilities = append(specs.Capabilities, "web_search")
-		case strings.Contains(lower, "doubao") || strings.Contains(lower, "minimax") || strings.Contains(lower, "mistral") || strings.Contains(lower, "command"):
-			specs.ContextLength = 128000
-			specs.MaxOutputTokens = 8192
-			specs.Capabilities = append(specs.Capabilities, "function_calling", "tools")
-		}
-
-		if strings.Contains(lower, "thinking") || strings.Contains(lower, "reason") || strings.Contains(lower, "-r1") {
-			specs.Capabilities = append(specs.Capabilities, "reasoning")
-		}
-		if strings.Contains(lower, "-vl") || strings.Contains(lower, "vision") || strings.Contains(lower, "pixtral") || strings.Contains(lower, "qvq") {
-			specs.InputModalities = append(specs.InputModalities, "image")
-			specs.Capabilities = append(specs.Capabilities, "vision")
-		}
-		if strings.Contains(lower, "search") {
-			specs.Capabilities = append(specs.Capabilities, "web_search")
-		}
-	}
-
-	specs = model.NormalizeModelSpecs(specs)
-	if vendorSpec.Name == "" && specs.ContextLength == 0 && specs.ParameterCount == "" && len(specs.Capabilities) <= 2 {
+	if vendorSpec.Name == "" && specs.IsEmpty() {
 		return model.MetadataValues{}, model.Vendor{}, false
 	}
 
@@ -1532,17 +1367,35 @@ func (cat *metadataCatalog) finalizeEntry(modelName string, entry sourcedMetadat
 	vals := entry.Values
 	inferred, inferredVendor, hasInferred := inferLocalMetadata(modelName, cat.Locale)
 	if hasInferred {
-		vals = mergeMetadataValues(vals, inferred)
+		if strings.TrimSpace(vals.Description) == "" {
+			vals.Description = inferred.Description
+		}
+		if strings.TrimSpace(vals.Icon) == "" {
+			vals.Icon = inferred.Icon
+		}
+		if strings.TrimSpace(vals.Vendor) == "" {
+			vals.Vendor = inferred.Vendor
+		}
+		if strings.TrimSpace(vals.Endpoints) == "" {
+			vals.Endpoints = inferred.Endpoints
+		}
+		if vals.Status == 0 {
+			vals.Status = inferred.Status
+		}
 		if inferredVendor.Name != "" {
 			ensureVendorEntry(cat.Vendors, vendorCanonicalSpec{Name: inferredVendor.Name, Icon: inferredVendor.Icon})
 		}
 	}
-	if specs := derefSpecs(vals.Specs); !specs.IsEmpty() {
+	calibrated := model.CalibrateModelSpecs(modelName, derefSpecs(vals.Specs))
+	if !calibrated.IsEmpty() {
+		vals.Specs = &calibrated
 		if strings.TrimSpace(vals.Tags) == "" {
-			vals.Tags = synthesizeTagsFromSpecs(specs, modelName, cat.Locale)
+			vals.Tags = synthesizeTagsFromSpecs(calibrated, modelName, cat.Locale)
+		} else {
+			vals.Tags = model.CalibrateModelTags(vals.Tags, calibrated)
 		}
 		if strings.TrimSpace(vals.Description) == "" {
-			vals.Description = synthesizeDescription(modelName, vals.Vendor, specs, cat.Locale)
+			vals.Description = synthesizeDescription(modelName, vals.Vendor, calibrated, cat.Locale)
 		}
 	}
 	if strings.TrimSpace(vals.Endpoints) == "" {

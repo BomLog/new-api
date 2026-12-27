@@ -22,6 +22,8 @@ import { toIntlLocale } from '@/i18n/languages'
 
 import type { ChannelHealthSummary, ChannelModelHealth } from '../../types'
 import {
+  aggregateFleetErrorClusters,
+  buildChannelHealthRollups,
   countMatchedTextTestTargets,
   filterAndSortHealthModels,
   formatCompactErrorCode,
@@ -33,8 +35,17 @@ import {
   getErrorCodeTone,
   getErrorCodeVariant,
   getHealthStatusMeta,
+  getHeatmapTileClass,
+  getLatencyToneClass,
+  getPulseCellStyle,
+  sortChannelHealthSummaries,
   summarizeFleetHealth,
 } from '../channel-health'
+import {
+  buildCasesFromTemplate,
+  parseImportedIqCases,
+  testLocalAnswerMatch,
+} from '../model-iq-presets'
 
 function makeModel(
   overrides: Partial<ChannelModelHealth> & { model_name: string }
@@ -121,9 +132,9 @@ describe('channel health formatting and classification helpers', () => {
       expect(formatTimelineTick(1_766_600_000, '24h', locale)).toMatch(
         /\d{2}:\d{2}/
       )
-      expect(formatTimelineTick(1_766_600_000, '7d', locale).length).toBeGreaterThan(
-        5
-      )
+      expect(
+        formatTimelineTick(1_766_600_000, '7d', locale).length
+      ).toBeGreaterThan(5)
     }
 
     expect(formatErrorFrequency(12.5, 0.21, 'en-US')).toEqual({
@@ -259,47 +270,328 @@ describe('channel health formatting and classification helpers', () => {
     ).toEqual(['gpt-4o-mini', 'gpt-4o', 'o3-mini'])
   })
 
-  test('counts matched scheduled text test targets across enabled channels and models', () => {
+  test('counts matched scheduled text test targets across enabled groups and models', () => {
     const channels = [
       {
         id: 1,
-        name: 'OpenAI',
         type: 1,
         status: 1,
+        groups: ['default', 'vip'],
         test_model: 'gpt-4o-mini',
         models: ['gpt-4o', 'gpt-4o-mini'],
       },
       {
         id: 2,
-        name: 'Claude',
         type: 14,
         status: 1,
+        groups: ['claude-pro'],
         models: ['claude-sonnet-4-5', 'gpt-4o-mini'],
       },
       {
         id: 3,
-        name: 'Disabled',
         type: 1,
         status: 2,
+        groups: ['vip'],
         models: ['gpt-4o-mini'],
       },
     ]
 
     expect(countMatchedTextTestTargets(channels, [], [])).toEqual({
       channels: 2,
+      groups: 3,
       targets: 2,
     })
     expect(
-      countMatchedTextTestTargets(channels, [], ['gpt-4o-mini', 'claude-sonnet-4-5'])
+      countMatchedTextTestTargets(
+        channels,
+        [],
+        ['gpt-4o-mini', 'claude-sonnet-4-5']
+      )
     ).toEqual({
       channels: 2,
+      groups: 3,
       targets: 3,
     })
     expect(
-      countMatchedTextTestTargets(channels, [1], ['claude-sonnet-4-5'])
+      countMatchedTextTestTargets(channels, ['vip'], ['gpt-4o-mini'])
+    ).toEqual({
+      channels: 1,
+      groups: 1,
+      targets: 1,
+    })
+    expect(
+      countMatchedTextTestTargets(channels, ['vip'], ['claude-sonnet-4-5'])
     ).toEqual({
       channels: 0,
+      groups: 0,
       targets: 0,
     })
+  })
+
+  test('computes multi-stop pulse cell styles, latency tones, and channel sorting', () => {
+    const emptyPulse = getPulseCellStyle({
+      ts: 1,
+      total_requests: 0,
+      success_count: 0,
+      error_count: 0,
+      success_rate: 0,
+    })
+    expect(emptyPulse.heightPercent).toBe(28)
+    expect(emptyPulse.colorClass).toContain('muted-foreground')
+
+    expect(
+      getPulseCellStyle({
+        ts: 2,
+        total_requests: 10,
+        success_count: 10,
+        error_count: 0,
+        success_rate: 1,
+      }).heightPercent
+    ).toBe(100)
+
+    expect(
+      getPulseCellStyle({
+        ts: 3,
+        total_requests: 10,
+        success_count: 9,
+        error_count: 1,
+        success_rate: 0.9,
+      }).colorClass
+    ).toContain('lime')
+
+    expect(
+      getPulseCellStyle({
+        ts: 31,
+        total_requests: 10,
+        success_count: 8,
+        error_count: 2,
+        success_rate: 0.82,
+      }).colorClass
+    ).toContain('amber')
+
+    expect(
+      getPulseCellStyle({
+        ts: 4,
+        total_requests: 10,
+        success_count: 5,
+        error_count: 5,
+        success_rate: 0.5,
+      }).colorClass
+    ).toContain('rose')
+
+    expect(getLatencyToneClass(0)).toContain('muted')
+    expect(getLatencyToneClass(600)).toContain('emerald')
+    expect(getLatencyToneClass(2200)).toContain('amber')
+    expect(getLatencyToneClass(6200)).toContain('rose')
+
+    const channels = [
+      makeChannelSummary({
+        channel_id: 1,
+        status: 'healthy',
+        total_requests: 200,
+        success_count: 200,
+        error_count: 0,
+        success_rate: 1,
+        avg_latency_ms: 3500,
+      }),
+      makeChannelSummary({
+        channel_id: 2,
+        status: 'unhealthy',
+        total_requests: 20,
+        success_count: 10,
+        error_count: 10,
+        success_rate: 0.5,
+        avg_latency_ms: 800,
+      }),
+      makeChannelSummary({
+        channel_id: 3,
+        status: 'degraded',
+        total_requests: 100,
+        success_count: 85,
+        error_count: 15,
+        success_rate: 0.85,
+        avg_latency_ms: 1900,
+      }),
+    ]
+
+    expect(
+      sortChannelHealthSummaries(channels, 'severity').map((c) => c.channel_id)
+    ).toEqual([2, 3, 1])
+    expect(
+      sortChannelHealthSummaries(channels, 'latency_desc').map(
+        (c) => c.channel_id
+      )
+    ).toEqual([1, 3, 2])
+    expect(
+      sortChannelHealthSummaries(channels, 'errors_desc').map(
+        (c) => c.channel_id
+      )
+    ).toEqual([3, 2, 1])
+    expect(
+      sortChannelHealthSummaries(channels, 'requests_desc').map(
+        (c) => c.channel_id
+      )
+    ).toEqual([1, 3, 2])
+  })
+
+  test('aggregates fleet error clusters, group/provider rollups, merged timelines, and heatmap tile colors', () => {
+    const fleet = [
+      makeChannelSummary({
+        channel_id: 1,
+        channel_type: 1,
+        groups: ['default', 'vip'],
+        tag: 'us-east',
+        status: 'unhealthy',
+        total_requests: 100,
+        success_count: 50,
+        error_count: 50,
+        success_rate: 0.5,
+        avg_latency_ms: 2000,
+        top_status_code: 429,
+        top_error_code: 'rate_limit_exceeded',
+        top_error_count: 40,
+        timeline: [
+          {
+            ts: 100,
+            total_requests: 100,
+            success_count: 50,
+            error_count: 50,
+            success_rate: 0.5,
+          },
+        ],
+      }),
+      makeChannelSummary({
+        channel_id: 2,
+        channel_type: 1,
+        groups: ['vip'],
+        tag: 'us-east',
+        status: 'healthy',
+        total_requests: 100,
+        success_count: 100,
+        error_count: 0,
+        success_rate: 1,
+        avg_latency_ms: 400,
+        timeline: [
+          {
+            ts: 100,
+            total_requests: 100,
+            success_count: 100,
+            error_count: 0,
+            success_rate: 1,
+          },
+        ],
+      }),
+      makeChannelSummary({
+        channel_id: 3,
+        channel_type: 14,
+        groups: ['claude-pro'],
+        status: 'degraded',
+        total_requests: 50,
+        success_count: 45,
+        error_count: 5,
+        success_rate: 0.9,
+        avg_latency_ms: 1200,
+        top_status_code: 429,
+        top_error_code: 'rate_limit_exceeded',
+        top_error_count: 5,
+      }),
+    ]
+
+    const clusters = aggregateFleetErrorClusters(fleet)
+    expect(clusters).toHaveLength(1)
+    expect(clusters[0]).toMatchObject({
+      key: '429:rate_limit_exceeded',
+      affectedChannels: 2,
+      totalErrorCount: 45,
+    })
+
+    const groupRollups = buildChannelHealthRollups(fleet, 'group', 'severity')
+    expect(groupRollups.map((r) => r.key)).toEqual([
+      'vip',
+      'default',
+      'claude-pro',
+    ])
+    const vip = groupRollups[0]
+    expect(vip.totalChannels).toBe(2)
+    expect(vip.unhealthyChannels).toBe(1)
+    expect(vip.healthyChannels).toBe(1)
+    expect(vip.avgLatencyMs).toBe(1200)
+    expect(vip.timeline).toHaveLength(1)
+    expect(vip.timeline[0].total_requests).toBe(200)
+    expect(vip.timeline[0].success_rate).toBeCloseTo(0.75)
+
+    const providerRollups = buildChannelHealthRollups(
+      fleet,
+      'provider',
+      'severity'
+    )
+    expect(providerRollups.map((r) => r.key)).toEqual(['1', '14'])
+
+    expect(
+      getHeatmapTileClass({
+        status: 'idle',
+        total_requests: 0,
+        success_rate: 0,
+      })
+    ).toContain('muted-foreground')
+    expect(
+      getHeatmapTileClass({
+        status: 'healthy',
+        total_requests: 50,
+        success_rate: 0.99,
+      })
+    ).toContain('emerald')
+    expect(
+      getHeatmapTileClass({
+        status: 'unhealthy',
+        total_requests: 50,
+        success_rate: 0.4,
+      })
+    ).toContain('rose')
+  })
+
+  test('verifies built-in IQ suite templates, local answer matching, and JSON import validation', () => {
+    const suite6 = buildCasesFromTemplate('comprehensive_6')
+    expect(suite6).toHaveLength(6)
+    expect(suite6.reduce((acc, c) => acc + c.weight, 0)).toBe(100)
+
+    const suite12 = buildCasesFromTemplate('hardcore_12')
+    expect(suite12).toHaveLength(12)
+
+    expect(testLocalAnswerMatch('K,N,N', 'K,N,N', 'exact').matched).toBe(true)
+    expect(testLocalAnswerMatch('K,K,N', 'K,N,N', 'exact').matched).toBe(false)
+    expect(
+      testLocalAnswerMatch(
+        '{"nums":[9,5,2],"sum":16,"ok":true}',
+        '^\\{"nums":\\s*\\[9,\\s*5,\\s*2\\],\\s*"sum":\\s*16,\\s*"ok":\\s*true\\}$',
+        'regex'
+      ).matched
+    ).toBe(true)
+    expect(testLocalAnswerMatch('abc', '[invalid', 'regex').valid).toBe(false)
+    expect(testLocalAnswerMatch('aaaaaaaaaaaaaaaaa!', '(a+)+$', 'regex').valid).toBe(
+      false
+    )
+    expect(
+      testLocalAnswerMatch('abc', 'a'.repeat(1001), 'regex').valid
+    ).toBe(false)
+
+    const imported = parseImportedIqCases(
+      JSON.stringify([
+        {
+          title: 'My Custom Logic',
+          category: 'logic',
+          difficulty: 'extreme',
+          weight: 25,
+          prompt: 'Solve X',
+          expected_answer: '42',
+          match_mode: 'exact',
+        },
+      ])
+    )
+    expect(imported.error).toBeUndefined()
+    expect(imported.cases).toHaveLength(1)
+    expect(imported.cases[0].weight).toBe(25)
+    expect(parseImportedIqCases('not-json').error).toBeDefined()
+    expect(parseImportedIqCases('x'.repeat(1024 * 1024 + 8)).error).toBeDefined()
   })
 })

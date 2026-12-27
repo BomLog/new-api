@@ -209,30 +209,34 @@ type ChannelHealthReport struct {
 }
 
 type ChannelHealthSummary struct {
-	ChannelId           int          `json:"channel_id"`
-	ChannelName         string       `json:"channel_name,omitempty"`
-	ChannelType         int          `json:"channel_type,omitempty"`
-	ChannelStatus       int          `json:"channel_status,omitempty"`
-	AutoBan             bool         `json:"auto_ban"`
-	StatusReason        string       `json:"status_reason,omitempty"`
-	AutoEnableAt        int64        `json:"auto_enable_at,omitempty"`
-	DisabledModelsCount int          `json:"disabled_models_count"`
-	TotalModels         int          `json:"total_models,omitempty"`
-	Status              HealthStatus `json:"status"`
-	TotalRequests       int64        `json:"total_requests"`
-	SuccessCount        int64        `json:"success_count"`
-	ErrorCount          int64        `json:"error_count"`
-	SuccessRate         float64      `json:"success_rate"`
-	ErrorRate           float64      `json:"error_rate"`
-	ErrorsPerHour       float64      `json:"errors_per_hour"`
-	ErrorsPerMinute     float64      `json:"errors_per_minute"`
-	ActiveModels        int          `json:"active_models"`
-	UnhealthyModels     int          `json:"unhealthy_models"`
-	DegradedModels      int          `json:"degraded_models"`
-	TopErrorCode        string       `json:"top_error_code,omitempty"`
-	TopStatusCode       int          `json:"top_status_code,omitempty"`
-	TopErrorCount       int64        `json:"top_error_count,omitempty"`
-	LastErrorAt         int64        `json:"last_error_at"`
+	ChannelId           int             `json:"channel_id"`
+	ChannelName         string          `json:"channel_name,omitempty"`
+	ChannelType         int             `json:"channel_type,omitempty"`
+	ChannelStatus       int             `json:"channel_status,omitempty"`
+	Groups              []string        `json:"groups,omitempty"`
+	Tag                 string          `json:"tag,omitempty"`
+	AutoBan             bool            `json:"auto_ban"`
+	StatusReason        string          `json:"status_reason,omitempty"`
+	AutoEnableAt        int64           `json:"auto_enable_at,omitempty"`
+	DisabledModelsCount int             `json:"disabled_models_count"`
+	TotalModels         int             `json:"total_models,omitempty"`
+	Status              HealthStatus    `json:"status"`
+	TotalRequests       int64           `json:"total_requests"`
+	SuccessCount        int64           `json:"success_count"`
+	ErrorCount          int64           `json:"error_count"`
+	SuccessRate         float64         `json:"success_rate"`
+	ErrorRate           float64         `json:"error_rate"`
+	ErrorsPerHour       float64         `json:"errors_per_hour"`
+	ErrorsPerMinute     float64         `json:"errors_per_minute"`
+	AvgLatencyMs        int64           `json:"avg_latency_ms"`
+	ActiveModels        int             `json:"active_models"`
+	UnhealthyModels     int             `json:"unhealthy_models"`
+	DegradedModels      int             `json:"degraded_models"`
+	TopErrorCode        string          `json:"top_error_code,omitempty"`
+	TopStatusCode       int             `json:"top_status_code,omitempty"`
+	TopErrorCount       int64           `json:"top_error_count,omitempty"`
+	LastErrorAt         int64           `json:"last_error_at"`
+	Timeline            []TimelinePoint `json:"timeline,omitempty"`
 }
 
 // EvaluationMetrics holds aggregated counts for a single model or channel

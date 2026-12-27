@@ -118,7 +118,11 @@ export function parseCustomNavButtons(raw: unknown): CustomNavButton[] {
   const buttons: CustomNavButton[] = []
   const seenIds = new Set<string>()
 
-  for (let i = 0; i < raw.length && buttons.length < MAX_CUSTOM_NAV_BUTTONS; i++) {
+  for (
+    let i = 0;
+    i < raw.length && buttons.length < MAX_CUSTOM_NAV_BUTTONS;
+    i++
+  ) {
     const item = raw[i]
     if (!item || typeof item !== 'object') continue
     const record = item as Record<string, unknown>
@@ -165,6 +169,7 @@ export type HeaderNavModules = {
   console: boolean
   pricing: ModuleAccess
   rankings: ModuleAccess
+  status: boolean
   docs: boolean
   about: boolean
   customButtons: CustomNavButton[]
@@ -176,6 +181,7 @@ const DEFAULT_HEADER_NAV_MODULES: HeaderNavModules = {
   console: true,
   pricing: { enabled: true, requireAuth: false },
   rankings: { enabled: true, requireAuth: false },
+  status: true,
   docs: true,
   about: true,
   customButtons: [],

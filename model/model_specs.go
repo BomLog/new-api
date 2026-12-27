@@ -233,18 +233,19 @@ func GetAllModelSpecs() map[string]ModelSpecs {
 	return out
 }
 
-// ResolveModelSpecs returns specs for a concrete model name, falling back to
-// its matched metadata rule name when the exact model has no dedicated specs.
+// ResolveModelSpecs returns calibrated specs for a concrete model name,
+// falling back to its matched metadata rule name or calibrated family defaults
+// when the exact model has no persisted specs yet.
 func ResolveModelSpecs(modelName string, meta *Model) ModelSpecs {
 	if specs, ok := GetModelSpecs(modelName); ok && !specs.IsEmpty() {
-		return specs
+		return CalibrateModelSpecs(modelName, specs)
 	}
 	if meta != nil && meta.ModelName != "" && meta.ModelName != modelName {
 		if specs, ok := GetModelSpecs(meta.ModelName); ok && !specs.IsEmpty() {
-			return specs
+			return CalibrateModelSpecs(modelName, specs)
 		}
 	}
-	return ModelSpecs{}
+	return InferDefaultModelSpecs(modelName)
 }
 
 func cloneModelSpecs(s ModelSpecs) ModelSpecs {

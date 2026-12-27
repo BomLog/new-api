@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -348,4 +350,189 @@ func TestModelEnrichMultiSourceFuzzyAndPricingExposure(t *testing.T) {
 	assert.Equal(t, "OpenAI", singleFill.Data.Items[0].Values.Vendor)
 	require.NotNil(t, singleFill.Data.Items[0].Values.Specs)
 	assert.Equal(t, 128000, singleFill.Data.Items[0].Values.Specs.ContextLength)
+}
+
+func TestModelSpecsCalibrationMatchesCurrentModelCapabilities(t *testing.T) {
+	// 1. Polluted o3-mini must strip false vision & image/file modalities and stale "视觉" tag.
+	o3Mini := model.CalibrateModelSpecs("o3-mini", model.ModelSpecs{
+		ContextLength:   200000,
+		MaxOutputTokens: 100000,
+		InputModalities: []string{"text", "image", "file"},
+		Capabilities:    []string{"reasoning", "vision", "function_calling", "tools"},
+	})
+	assert.Contains(t, o3Mini.Capabilities, "reasoning")
+	assert.Contains(t, o3Mini.Capabilities, "function_calling")
+	assert.NotContains(t, o3Mini.Capabilities, "vision")
+	assert.Equal(t, []string{"text"}, o3Mini.InputModalities)
+	assert.Equal(t, "推理,工具调用", model.CalibrateModelTags("推理,视觉,工具调用", o3Mini))
+
+	// 2. Polluted deepseek-chat must strip false reasoning/vision and clamp bogus 1M/384K limits.
+	dsChat := model.CalibrateModelSpecs("deepseek-chat", model.ModelSpecs{
+		ContextLength:   1000000,
+		MaxOutputTokens: 384000,
+		InputModalities: []string{"text", "image"},
+		Capabilities:    []string{"reasoning", "vision", "function_calling", "tools"},
+	})
+	assert.Equal(t, 128000, dsChat.ContextLength)
+	assert.Equal(t, 8192, dsChat.MaxOutputTokens)
+	assert.NotContains(t, dsChat.Capabilities, "reasoning")
+	assert.NotContains(t, dsChat.Capabilities, "vision")
+	assert.Contains(t, dsChat.Capabilities, "function_calling")
+	assert.Contains(t, dsChat.Capabilities, "caching")
+
+	// 3. Current flagship families infer accurate capabilities out of the box.
+	cases := []struct {
+		modelName      string
+		wantCaps       []string
+		forbidCaps     []string
+		wantMinContext int
+	}{
+		{
+			modelName:      "claude-haiku-4-5",
+			wantCaps:       []string{"reasoning", "vision", "function_calling", "caching"},
+			wantMinContext: 200000,
+		},
+		{
+			modelName:      "claude-opus-4-6",
+			wantCaps:       []string{"reasoning", "vision", "function_calling", "caching"},
+			wantMinContext: 1000000,
+		},
+		{
+			modelName:      "gpt-5",
+			wantCaps:       []string{"reasoning", "vision", "function_calling", "web_search"},
+			wantMinContext: 400000,
+		},
+		{
+			modelName:      "gpt-5-chat-latest",
+			wantCaps:       []string{"vision", "function_calling", "caching"},
+			forbidCaps:     []string{"reasoning"},
+			wantMinContext: 128000,
+		},
+		{
+			modelName:      "o1-mini",
+			wantCaps:       []string{"reasoning"},
+			forbidCaps:     []string{"vision", "tools", "function_calling"},
+			wantMinContext: 128000,
+		},
+		{
+			modelName:      "gemini-2.5-pro",
+			wantCaps:       []string{"reasoning", "vision", "web_search", "code_interpreter"},
+			wantMinContext: 1048576,
+		},
+		{
+			modelName:      "gemini-2.0-flash",
+			wantCaps:       []string{"vision", "function_calling", "web_search"},
+			forbidCaps:     []string{"reasoning"},
+			wantMinContext: 1048576,
+		},
+		{
+			modelName:  "gemini-2.5-flash-image",
+			wantCaps:   []string{"vision"},
+			forbidCaps: []string{"reasoning", "tools", "function_calling"},
+		},
+		{
+			modelName:      "deepseek-reasoner",
+			wantCaps:       []string{"reasoning", "function_calling", "caching"},
+			forbidCaps:     []string{"vision"},
+			wantMinContext: 128000,
+		},
+		{
+			modelName:      "qwen3-coder-plus",
+			wantCaps:       []string{"function_calling", "tools"},
+			forbidCaps:     []string{"reasoning", "vision"},
+			wantMinContext: 262144,
+		},
+		{
+			modelName:      "qwen-max",
+			wantCaps:       []string{"function_calling", "structured_output", "caching"},
+			forbidCaps:     []string{"reasoning", "vision"},
+			wantMinContext: 131072,
+		},
+		{
+			modelName:      "grok-3",
+			wantCaps:       []string{"function_calling", "web_search"},
+			forbidCaps:     []string{"reasoning", "vision"},
+			wantMinContext: 131072,
+		},
+		{
+			modelName:      "grok-3-mini",
+			wantCaps:       []string{"reasoning", "function_calling"},
+			forbidCaps:     []string{"vision"},
+			wantMinContext: 131072,
+		},
+		{
+			modelName:      "grok-4",
+			wantCaps:       []string{"reasoning", "vision", "web_search"},
+			wantMinContext: 256000,
+		},
+		{
+			modelName:      "glm-4.5",
+			wantCaps:       []string{"reasoning", "function_calling"},
+			forbidCaps:     []string{"vision"},
+			wantMinContext: 128000,
+		},
+		{
+			modelName:      "kimi-k2.5",
+			wantCaps:       []string{"reasoning", "vision", "function_calling"},
+			wantMinContext: 262144,
+		},
+		{
+			modelName:      "kimi-k2-thinking",
+			wantCaps:       []string{"reasoning", "function_calling"},
+			forbidCaps:     []string{"vision"},
+			wantMinContext: 262144,
+		},
+		{
+			modelName:      "minimax-m2",
+			wantCaps:       []string{"reasoning", "function_calling"},
+			forbidCaps:     []string{"vision"},
+			wantMinContext: 204800,
+		},
+		{
+			modelName:      "doubao-seed-1.6",
+			wantCaps:       []string{"reasoning", "vision", "function_calling"},
+			wantMinContext: 256000,
+		},
+	}
+
+	for _, tc := range cases {
+		specs := model.InferDefaultModelSpecs(tc.modelName)
+		for _, want := range tc.wantCaps {
+			assert.Contains(t, specs.Capabilities, want, "model=%s missing capability %s", tc.modelName, want)
+		}
+		for _, forbid := range tc.forbidCaps {
+			assert.NotContains(t, specs.Capabilities, forbid, "model=%s should not have capability %s", tc.modelName, forbid)
+		}
+		if tc.wantMinContext > 0 {
+			assert.GreaterOrEqual(t, specs.ContextLength, tc.wantMinContext, "model=%s context length", tc.modelName)
+		}
+	}
+
+	// 4. Gemini 2.0 Flash with slightly under-reported 990K context is calibrated to 1M.
+	g20 := model.CalibrateModelSpecs("gemini-2.0-flash", model.ModelSpecs{ContextLength: 990000})
+	assert.Equal(t, 1048576, g20.ContextLength)
+}
+
+func TestEnrichMissingModelsMetaInputLimits(t *testing.T) {
+	tooMany := make([]string, maxEnrichModelNames+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("model-%d", i)
+	}
+	var resp map[string]any
+	rec := modelManagementRequest(t, EnrichMissingModelsMeta, http.MethodPost, "/api/models/enrich_missing", map[string]any{
+		"source":      "local",
+		"dry_run":     true,
+		"model_names": tooMany,
+	}, &resp)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/models/enrich_missing", EnrichMissingModelsMeta)
+	oversized := `{"source":"local","locale":"` + strings.Repeat("x", int(maxEnrichMissingBodyBytes)+128) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/models/enrich_missing", strings.NewReader(oversized))
+	req.Header.Set("Content-Type", "application/json")
+	recLarge := httptest.NewRecorder()
+	r.ServeHTTP(recLarge, req)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, recLarge.Code)
 }

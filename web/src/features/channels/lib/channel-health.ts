@@ -24,6 +24,7 @@ import type {
   ChannelHealthStatus,
   ChannelHealthSummary,
   ChannelHealthTextTestChannelOption,
+  ChannelHealthTimelinePoint,
   ChannelHealthWindow,
   ChannelModelHealth,
 } from '../types'
@@ -40,48 +41,81 @@ export const CHANNEL_HEALTH_WINDOWS: ReadonlyArray<{
   { value: '7d', labelKey: 'Last 7d' },
 ]
 
+export function getTextTestChannelGroups(
+  channel: Pick<ChannelHealthTextTestChannelOption, 'groups'>
+): string[] {
+  const seen = new Set<string>()
+  const groups: string[] = []
+  for (const raw of channel.groups ?? []) {
+    const trimmed = raw.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    groups.push(trimmed)
+  }
+  return groups.length > 0 ? groups : ['default']
+}
+
 export function countMatchedTextTestTargets(
   channels: ChannelHealthTextTestChannelOption[],
-  selectedChannelIds: number[],
-  selectedModels: string[]
-): { channels: number; targets: number } {
+  selectedGroups: string[],
+  selectedModels: string[],
+  selectedChannelIds: number[] = []
+): { channels: number; groups: number; targets: number } {
+  const groupSet = new Set(
+    selectedGroups.map((item) => item.trim()).filter((item) => item.length > 0)
+  )
   const channelSet = new Set(selectedChannelIds)
   const wantedModels = selectedModels
     .map((item) => item.trim())
     .filter((item) => item.length > 0)
+  const matchedGroupSet = new Set<string>()
   let matchedChannels = 0
   let totalTargets = 0
 
   for (const ch of channels) {
     if (ch.status !== 1) continue
+    const chGroups = getTextTestChannelGroups(ch)
+    if (groupSet.size > 0 && !chGroups.some((g) => groupSet.has(g))) continue
     if (channelSet.size > 0 && !channelSet.has(ch.id)) continue
 
+    let matchedForChannel = 0
     if (wantedModels.length === 0) {
       const hasDefault = Boolean(ch.test_model?.trim() || ch.models.length > 0)
       if (hasDefault) {
-        matchedChannels += 1
-        totalTargets += 1
+        matchedForChannel = 1
       }
-      continue
+    } else {
+      const supported = new Set(ch.models)
+      for (const model of wantedModels) {
+        if (supported.has(model)) {
+          matchedForChannel += 1
+        }
+      }
     }
 
-    const supported = new Set(ch.models)
-    let matchedForChannel = 0
-    for (const model of wantedModels) {
-      if (supported.has(model)) {
-        matchedForChannel += 1
-      }
-    }
     if (matchedForChannel > 0) {
       matchedChannels += 1
       totalTargets += matchedForChannel
+      for (const g of chGroups) {
+        if (groupSet.size === 0 || groupSet.has(g)) {
+          matchedGroupSet.add(g)
+        }
+      }
     }
   }
 
-  return { channels: matchedChannels, targets: totalTargets }
+  return {
+    channels: matchedChannels,
+    groups: matchedGroupSet.size,
+    targets: totalTargets,
+  }
 }
 
 export type ChannelHealthModelFilter = 'all' | ChannelHealthStatus
+
+export type ChannelHealthFleetFilter = ChannelHealthModelFilter | 'issues'
+
+export type ChannelHealthRollupDimension = 'group' | 'provider' | 'tag'
 
 export type ChannelHealthModelSort =
   | 'severity'
@@ -395,6 +429,465 @@ function getStatusRank(status: ChannelHealthStatus): number {
     default:
       return 3
   }
+}
+
+export type ChannelHealthChannelSort =
+  | 'severity'
+  | 'success_rate_asc'
+  | 'errors_desc'
+  | 'latency_desc'
+  | 'requests_desc'
+
+export interface PulseCellStyle {
+  colorClass: string
+  heightPercent: number
+}
+
+/**
+ * Multi-stop health pulse color + height encoding inspired by sub2api's
+ * RelayPulseMatrix and MonitorTimeline: tall deep green = healthy, medium
+ * amber/orange = degraded, rose = failing, short gray = no traffic.
+ */
+export function getPulseCellStyle(
+  point: ChannelHealthTimelinePoint
+): PulseCellStyle {
+  if (point.total_requests <= 0) {
+    return {
+      colorClass:
+        'bg-muted-foreground/22 group-hover/cell:bg-muted-foreground/38',
+      heightPercent: 28,
+    }
+  }
+  const rate = point.success_rate
+  if (rate >= 0.98) {
+    return {
+      colorClass: 'bg-emerald-600/90 group-hover/cell:bg-emerald-600',
+      heightPercent: 100,
+    }
+  }
+  if (rate >= 0.95) {
+    return {
+      colorClass: 'bg-emerald-500/90 group-hover/cell:bg-emerald-500',
+      heightPercent: 92,
+    }
+  }
+  if (rate >= 0.9) {
+    return {
+      colorClass: 'bg-lime-500/90 group-hover/cell:bg-lime-500',
+      heightPercent: 82,
+    }
+  }
+  if (rate >= 0.8) {
+    return {
+      colorClass: 'bg-amber-500/90 group-hover/cell:bg-amber-500',
+      heightPercent: 72,
+    }
+  }
+  if (rate >= 0.6) {
+    return {
+      colorClass: 'bg-orange-500/90 group-hover/cell:bg-orange-500',
+      heightPercent: 62,
+    }
+  }
+  return {
+    colorClass: 'bg-rose-500/90 group-hover/cell:bg-rose-500',
+    heightPercent: 54,
+  }
+}
+
+export function getSummaryChannelGroups(
+  summary: Pick<ChannelHealthSummary, 'groups'>
+): string[] {
+  const seen = new Set<string>()
+  const groups: string[] = []
+  for (const raw of summary.groups ?? []) {
+    const trimmed = raw.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    groups.push(trimmed)
+  }
+  return groups.length > 0 ? groups : ['default']
+}
+
+export function getSummaryTopErrorKey(
+  summary: Pick<ChannelHealthSummary, 'top_status_code' | 'top_error_code'>
+): string | null {
+  const code = summary.top_error_code?.trim() ?? ''
+  const statusCode = summary.top_status_code ?? 0
+  if (!code && statusCode <= 0) {
+    return null
+  }
+  return `${statusCode}:${code}`
+}
+
+export interface FleetErrorCluster {
+  key: string
+  statusCode: number
+  errorCode: string
+  totalErrorCount: number
+  affectedChannels: number
+}
+
+export function aggregateFleetErrorClusters(
+  channels: ChannelHealthSummary[],
+  limit = 6
+): FleetErrorCluster[] {
+  const map = new Map<string, FleetErrorCluster>()
+  for (const ch of channels) {
+    const key = getSummaryTopErrorKey(ch)
+    if (!key) continue
+    const count = ch.top_error_count ?? ch.error_count
+    if (count <= 0) continue
+    const existing = map.get(key)
+    if (existing) {
+      existing.totalErrorCount += count
+      existing.affectedChannels += 1
+    } else {
+      map.set(key, {
+        key,
+        statusCode: ch.top_status_code ?? 0,
+        errorCode: ch.top_error_code?.trim() ?? '',
+        totalErrorCount: count,
+        affectedChannels: 1,
+      })
+    }
+  }
+  return [...map.values()]
+    .sort((a, b) => {
+      if (a.affectedChannels !== b.affectedChannels) {
+        return b.affectedChannels - a.affectedChannels
+      }
+      if (a.totalErrorCount !== b.totalErrorCount) {
+        return b.totalErrorCount - a.totalErrorCount
+      }
+      return a.key.localeCompare(b.key)
+    })
+    .slice(0, limit)
+}
+
+export interface ChannelHealthRollupRow {
+  key: string
+  dimension: ChannelHealthRollupDimension
+  providerType?: number
+  totalChannels: number
+  unhealthyChannels: number
+  degradedChannels: number
+  healthyChannels: number
+  idleChannels: number
+  status: ChannelHealthStatus
+  totalRequests: number
+  successCount: number
+  errorCount: number
+  successRate: number
+  errorRate: number
+  avgLatencyMs: number
+  topStatusCode: number
+  topErrorCode: string
+  topErrorCount: number
+  timeline: ChannelHealthTimelinePoint[]
+  channels: ChannelHealthSummary[]
+}
+
+export const UNTAGGED_ROLLUP_KEY = '__untagged__'
+
+export function buildChannelHealthRollups(
+  channels: ChannelHealthSummary[],
+  dimension: ChannelHealthRollupDimension,
+  sortBy: ChannelHealthChannelSort
+): ChannelHealthRollupRow[] {
+  const buckets = new Map<
+    string,
+    {
+      providerType?: number
+      channels: ChannelHealthSummary[]
+    }
+  >()
+
+  for (const ch of channels) {
+    if (dimension === 'group') {
+      for (const groupName of getSummaryChannelGroups(ch)) {
+        const entry = buckets.get(groupName)
+        if (entry) {
+          entry.channels.push(ch)
+        } else {
+          buckets.set(groupName, { channels: [ch] })
+        }
+      }
+    } else if (dimension === 'provider') {
+      const typeNum = ch.channel_type ?? 0
+      const key = String(typeNum)
+      const entry = buckets.get(key)
+      if (entry) {
+        entry.channels.push(ch)
+      } else {
+        buckets.set(key, { providerType: typeNum, channels: [ch] })
+      }
+    } else {
+      const tagKey = ch.tag?.trim() || UNTAGGED_ROLLUP_KEY
+      const entry = buckets.get(tagKey)
+      if (entry) {
+        entry.channels.push(ch)
+      } else {
+        buckets.set(tagKey, { channels: [ch] })
+      }
+    }
+  }
+
+  const rows: ChannelHealthRollupRow[] = []
+
+  for (const [key, entry] of buckets.entries()) {
+    const members = sortChannelHealthSummaries(entry.channels, sortBy)
+    let unhealthyChannels = 0
+    let degradedChannels = 0
+    let healthyChannels = 0
+    let idleChannels = 0
+    let totalRequests = 0
+    let successCount = 0
+    let errorCount = 0
+    let weightedLatencySum = 0
+    let weightedLatencyWeight = 0
+    const errorCounts = new Map<
+      string,
+      { statusCode: number; errorCode: string; count: number }
+    >()
+    let mergedTimeline: ChannelHealthTimelinePoint[] = []
+
+    for (const ch of members) {
+      if (ch.status === 'unhealthy') unhealthyChannels += 1
+      else if (ch.status === 'degraded') degradedChannels += 1
+      else if (ch.status === 'healthy') healthyChannels += 1
+      else idleChannels += 1
+
+      totalRequests += ch.total_requests
+      successCount += ch.success_count
+      errorCount += ch.error_count
+
+      const lat = ch.avg_latency_ms ?? 0
+      if (lat > 0) {
+        const weight = ch.total_requests > 0 ? ch.total_requests : 1
+        weightedLatencySum += lat * weight
+        weightedLatencyWeight += weight
+      }
+
+      const errKey = getSummaryTopErrorKey(ch)
+      if (errKey) {
+        const errCnt = ch.top_error_count ?? ch.error_count
+        if (errCnt > 0) {
+          const prev = errorCounts.get(errKey)
+          if (prev) {
+            prev.count += errCnt
+          } else {
+            errorCounts.set(errKey, {
+              statusCode: ch.top_status_code ?? 0,
+              errorCode: ch.top_error_code?.trim() ?? '',
+              count: errCnt,
+            })
+          }
+        }
+      }
+
+      if (ch.timeline && ch.timeline.length > 0) {
+        if (mergedTimeline.length === 0) {
+          mergedTimeline = ch.timeline.map((pt) => ({ ...pt }))
+        } else if (mergedTimeline.length === ch.timeline.length) {
+          for (let i = 0; i < ch.timeline.length; i += 1) {
+            mergedTimeline[i].total_requests += ch.timeline[i].total_requests
+            mergedTimeline[i].success_count += ch.timeline[i].success_count
+            mergedTimeline[i].error_count += ch.timeline[i].error_count
+          }
+        }
+      }
+    }
+
+    for (const pt of mergedTimeline) {
+      pt.success_rate =
+        pt.total_requests > 0 ? pt.success_count / pt.total_requests : -1
+    }
+
+    const successRate = totalRequests > 0 ? successCount / totalRequests : 0
+    const errorRate = totalRequests > 0 ? errorCount / totalRequests : 0
+    let status: ChannelHealthStatus = 'idle'
+    if (totalRequests > 0) {
+      if (unhealthyChannels > 0 || successRate < 0.8) {
+        status = 'unhealthy'
+      } else if (degradedChannels > 0 || successRate < 0.95) {
+        status = 'degraded'
+      } else {
+        status = 'healthy'
+      }
+    }
+
+    let topStatusCode = 0
+    let topErrorCode = ''
+    let topErrorCount = 0
+    for (const err of errorCounts.values()) {
+      if (err.count > topErrorCount) {
+        topStatusCode = err.statusCode
+        topErrorCode = err.errorCode
+        topErrorCount = err.count
+      }
+    }
+
+    rows.push({
+      key,
+      dimension,
+      providerType: entry.providerType,
+      totalChannels: members.length,
+      unhealthyChannels,
+      degradedChannels,
+      healthyChannels,
+      idleChannels,
+      status,
+      totalRequests,
+      successCount,
+      errorCount,
+      successRate,
+      errorRate,
+      avgLatencyMs:
+        weightedLatencyWeight > 0
+          ? Math.round(weightedLatencySum / weightedLatencyWeight)
+          : 0,
+      topStatusCode,
+      topErrorCode,
+      topErrorCount,
+      timeline: mergedTimeline,
+      channels: members,
+    })
+  }
+
+  return rows.sort((a, b) => {
+    switch (sortBy) {
+      case 'success_rate_asc': {
+        const aHas = a.totalRequests > 0 ? 0 : 1
+        const bHas = b.totalRequests > 0 ? 0 : 1
+        if (aHas !== bHas) return aHas - bHas
+        if (a.successRate !== b.successRate) {
+          return a.successRate - b.successRate
+        }
+        return b.errorCount - a.errorCount
+      }
+      case 'errors_desc':
+        if (a.errorCount !== b.errorCount) return b.errorCount - a.errorCount
+        return b.unhealthyChannels - a.unhealthyChannels
+      case 'latency_desc':
+        if (a.avgLatencyMs !== b.avgLatencyMs) {
+          return b.avgLatencyMs - a.avgLatencyMs
+        }
+        return b.totalRequests - a.totalRequests
+      case 'requests_desc':
+        if (a.totalRequests !== b.totalRequests) {
+          return b.totalRequests - a.totalRequests
+        }
+        return b.totalChannels - a.totalChannels
+      case 'severity':
+      default: {
+        if (a.unhealthyChannels !== b.unhealthyChannels) {
+          return b.unhealthyChannels - a.unhealthyChannels
+        }
+        if (a.degradedChannels !== b.degradedChannels) {
+          return b.degradedChannels - a.degradedChannels
+        }
+        const rankDiff = getStatusRank(a.status) - getStatusRank(b.status)
+        if (rankDiff !== 0) return rankDiff
+        if (a.errorCount !== b.errorCount) return b.errorCount - a.errorCount
+        if (a.totalRequests !== b.totalRequests) {
+          return b.totalRequests - a.totalRequests
+        }
+        return a.key.localeCompare(b.key)
+      }
+    }
+  })
+}
+
+export function getHeatmapTileClass(
+  item: Pick<ChannelHealthSummary, 'status' | 'total_requests' | 'success_rate'>
+): string {
+  if (item.total_requests <= 0 || item.status === 'idle') {
+    return 'bg-muted-foreground/22 hover:bg-muted-foreground/40'
+  }
+  const rate = item.success_rate
+  if (rate >= 0.98) {
+    return 'bg-emerald-600/90 hover:bg-emerald-500'
+  }
+  if (rate >= 0.95) {
+    return 'bg-emerald-500/85 hover:bg-emerald-400'
+  }
+  if (rate >= 0.9) {
+    return 'bg-lime-500/90 hover:bg-lime-400'
+  }
+  if (rate >= 0.8) {
+    return 'bg-amber-500/90 hover:bg-amber-400'
+  }
+  if (rate >= 0.6) {
+    return 'bg-orange-500/90 hover:bg-orange-400'
+  }
+  return 'bg-rose-600/95 hover:bg-rose-500'
+}
+
+export function getLatencyToneClass(latencyMs?: number): string {
+  if (!latencyMs || !Number.isFinite(latencyMs) || latencyMs <= 0) {
+    return 'text-muted-foreground'
+  }
+  if (latencyMs <= 1500) {
+    return 'text-emerald-600 dark:text-emerald-400'
+  }
+  if (latencyMs <= 5000) {
+    return 'text-amber-600 dark:text-amber-400'
+  }
+  return 'text-rose-600 dark:text-rose-400'
+}
+
+export function sortChannelHealthSummaries(
+  channels: ChannelHealthSummary[],
+  sortBy: ChannelHealthChannelSort
+): ChannelHealthSummary[] {
+  return [...channels].sort((a, b) => {
+    switch (sortBy) {
+      case 'success_rate_asc': {
+        const aHasTraffic = a.total_requests > 0 ? 0 : 1
+        const bHasTraffic = b.total_requests > 0 ? 0 : 1
+        if (aHasTraffic !== bHasTraffic) {
+          return aHasTraffic - bHasTraffic
+        }
+        if (a.success_rate !== b.success_rate) {
+          return a.success_rate - b.success_rate
+        }
+        return b.error_count - a.error_count
+      }
+      case 'errors_desc':
+        if (a.error_count !== b.error_count) {
+          return b.error_count - a.error_count
+        }
+        return b.total_requests - a.total_requests
+      case 'latency_desc': {
+        const latA = a.avg_latency_ms ?? 0
+        const latB = b.avg_latency_ms ?? 0
+        if (latA !== latB) {
+          return latB - latA
+        }
+        return b.total_requests - a.total_requests
+      }
+      case 'requests_desc':
+        if (a.total_requests !== b.total_requests) {
+          return b.total_requests - a.total_requests
+        }
+        return b.error_count - a.error_count
+      case 'severity':
+      default: {
+        const rankDiff = getStatusRank(a.status) - getStatusRank(b.status)
+        if (rankDiff !== 0) {
+          return rankDiff
+        }
+        if (a.error_count !== b.error_count) {
+          return b.error_count - a.error_count
+        }
+        if (a.total_requests !== b.total_requests) {
+          return b.total_requests - a.total_requests
+        }
+        return a.channel_id - b.channel_id
+      }
+    }
+  })
 }
 
 export function filterAndSortHealthModels(

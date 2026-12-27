@@ -48,6 +48,7 @@ import type {
   ChannelHealthWindow,
   ChannelOpsResponse,
   ChannelsHealthSummaryPayload,
+  PublicGroupHealthSummaryPayload,
   ChannelTestResponse,
   CopyChannelParams,
   CopyChannelResponse,
@@ -136,6 +137,29 @@ export async function getChannelsHealthSummary(
     success: boolean
     data: ChannelsHealthSummaryPayload
   }>('/api/channel/health/summary', {
+    params,
+    signal,
+    disableDuplicate: true,
+  })
+  return requireServerSuccess(response.data).data
+}
+
+export async function getPublicGroupHealthSummary(
+  window: ChannelHealthWindow = '24h',
+  groups?: string[],
+  signal?: AbortSignal
+): Promise<PublicGroupHealthSummaryPayload> {
+  const params: Record<string, string> = { window }
+  if (window === 'today') {
+    params.tz_offset = String(-new Date().getTimezoneOffset())
+  }
+  if (groups && groups.length > 0) {
+    params.group = groups.join(',')
+  }
+  const response = await api.get<{
+    success: boolean
+    data: PublicGroupHealthSummaryPayload
+  }>('/api/channel/health/groups', {
     params,
     signal,
     disableDuplicate: true,

@@ -3,7 +3,9 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -26,58 +28,98 @@ const (
 	maxChannelHealthTextTestRuns      = 20
 	maxTextTestReplyPreviewRunes      = 400
 	maxTextTestReasoningPreviewRunes  = 400
+	maxChannelHealthTextTestJobs      = 200
+	maxChannelHealthTextTestBodyBytes = int64(2 << 20)
 	channelHealthTextTestPollInterval = 15 * time.Second
 )
 
-// ChannelHealthTextTestItemResult records one channel+model intelligence/text
+var (
+	errTextTestAlreadyRunning = errors.New("a scheduled text test is already running")
+	errTextTestBatchTooLarge  = errors.New("channel health text test batch exceeds maximum allowed jobs")
+)
+
+// ChannelHealthTextTestItemResult records one channel+model+case intelligence/text
 // probe outcome, including reasoning output preview, token breakdown, and
 // optional expected-answer verification status.
 type ChannelHealthTextTestItemResult struct {
-	ChannelId        int    `json:"channel_id"`
-	ChannelName      string `json:"channel_name"`
-	ChannelType      int    `json:"channel_type"`
-	ModelName        string `json:"model_name"`
-	Success          bool   `json:"success"`
-	AnswerMatched    *bool  `json:"answer_matched,omitempty"`
-	LatencyMs        int64  `json:"latency_ms"`
-	PromptTokens     int    `json:"prompt_tokens,omitempty"`
-	CompletionTokens int    `json:"completion_tokens,omitempty"`
-	ReasoningTokens  int    `json:"reasoning_tokens,omitempty"`
-	ReasoningEffort  string `json:"reasoning_effort,omitempty"`
-	ReplyPreview     string `json:"reply_preview,omitempty"`
-	ReasoningPreview string `json:"reasoning_preview,omitempty"`
-	StatusCode       int    `json:"status_code,omitempty"`
-	ErrorCode        string `json:"error_code,omitempty"`
-	ErrorMessage     string `json:"error_message,omitempty"`
-	TestedAt         int64  `json:"tested_at"`
+	ChannelId        int      `json:"channel_id"`
+	ChannelName      string   `json:"channel_name,omitempty"`
+	ChannelGroups    []string `json:"channel_groups,omitempty"`
+	ChannelType      int      `json:"channel_type"`
+	ModelName        string   `json:"model_name"`
+	CaseID           string   `json:"case_id,omitempty"`
+	CaseTitle        string   `json:"case_title,omitempty"`
+	CaseCategory     string   `json:"case_category,omitempty"`
+	CaseDifficulty   string   `json:"case_difficulty,omitempty"`
+	CaseWeight       int      `json:"case_weight,omitempty"`
+	ExpectedAnswer   string   `json:"expected_answer,omitempty"`
+	Success          bool     `json:"success"`
+	AnswerMatched    *bool    `json:"answer_matched,omitempty"`
+	LatencyMs        int64    `json:"latency_ms"`
+	PromptTokens     int      `json:"prompt_tokens,omitempty"`
+	CompletionTokens int      `json:"completion_tokens,omitempty"`
+	ReasoningTokens  int      `json:"reasoning_tokens,omitempty"`
+	ReasoningEffort  string   `json:"reasoning_effort,omitempty"`
+	ReplyPreview     string   `json:"reply_preview,omitempty"`
+	ReasoningPreview string   `json:"reasoning_preview,omitempty"`
+	StatusCode       int      `json:"status_code,omitempty"`
+	ErrorCode        string   `json:"error_code,omitempty"`
+	ErrorMessage     string   `json:"error_message,omitempty"`
+	TestedAt         int64    `json:"tested_at"`
 }
 
-// ChannelHealthTextTestRun summarizes a single manual or scheduled text test batch.
+// ChannelHealthTextTestScoreRow aggregates multi-question IQ scores for a
+// single (channel, model) target, including per-category accuracy and
+// cross-group downgrade suspicion flags.
+type ChannelHealthTextTestScoreRow struct {
+	ChannelId        int                `json:"channel_id"`
+	ChannelGroups    []string           `json:"channel_groups"`
+	ChannelType      int                `json:"channel_type"`
+	ModelName        string             `json:"model_name"`
+	TotalCases       int                `json:"total_cases"`
+	PassedCases      int                `json:"passed_cases"`
+	FailedCases      int                `json:"failed_cases"`
+	MismatchedCases  int                `json:"mismatched_cases"`
+	Score            float64            `json:"score"`
+	EarnedWeight     int                `json:"earned_weight"`
+	TotalWeight      int                `json:"total_weight"`
+	AvgLatencyMs     int64              `json:"avg_latency_ms"`
+	AvgReasoningToks int                `json:"avg_reasoning_tokens"`
+	TotalTokens      int                `json:"total_tokens"`
+	SuspectedDegrade bool               `json:"suspected_degrade"`
+	CategoryScores   map[string]float64 `json:"category_scores,omitempty"`
+}
+
+// ChannelHealthTextTestRun summarizes a single manual or scheduled IQ test batch.
 type ChannelHealthTextTestRun struct {
-	ID              string                            `json:"id"`
-	Trigger         string                            `json:"trigger"` // "scheduled" | "manual"
-	Prompt          string                            `json:"prompt"`
-	ReasoningEffort string                            `json:"reasoning_effort,omitempty"`
-	ThinkingBudget  *int                              `json:"thinking_budget,omitempty"`
-	ExpectedAnswer  string                            `json:"expected_answer,omitempty"`
-	MatchMode       string                            `json:"match_mode,omitempty"`
-	StartedAt       int64                             `json:"started_at"`
-	FinishedAt      int64                             `json:"finished_at"`
-	DurationMs      int64                             `json:"duration_ms"`
-	Total           int                               `json:"total"`
-	Succeeded       int                               `json:"succeeded"`
-	Failed          int                               `json:"failed"`
-	Mismatched      int                               `json:"mismatched"`
-	Items           []ChannelHealthTextTestItemResult `json:"items"`
+	ID                string                            `json:"id"`
+	Trigger           string                            `json:"trigger"` // "scheduled" | "manual"
+	Prompt            string                            `json:"prompt"`
+	CaseCount         int                               `json:"case_count,omitempty"`
+	Score             float64                           `json:"score,omitempty"`
+	SuspectedDegrades int                               `json:"suspected_degrades,omitempty"`
+	ReasoningEffort   string                            `json:"reasoning_effort,omitempty"`
+	ThinkingBudget    *int                              `json:"thinking_budget,omitempty"`
+	ExpectedAnswer    string                            `json:"expected_answer,omitempty"`
+	MatchMode         string                            `json:"match_mode,omitempty"`
+	StartedAt         int64                             `json:"started_at"`
+	FinishedAt        int64                             `json:"finished_at"`
+	DurationMs        int64                             `json:"duration_ms"`
+	Total             int                               `json:"total"`
+	Succeeded         int                               `json:"succeeded"`
+	Failed            int                               `json:"failed"`
+	Mismatched        int                               `json:"mismatched"`
+	Scoreboard        []ChannelHealthTextTestScoreRow   `json:"scoreboard,omitempty"`
+	Items             []ChannelHealthTextTestItemResult `json:"items"`
 }
 
 // ChannelHealthTextTestChannelOption provides enabled channel metadata & models
 // so the frontend dialog can pick models/channels and preview matched targets.
 type ChannelHealthTextTestChannelOption struct {
 	ID        int      `json:"id"`
-	Name      string   `json:"name"`
 	Type      int      `json:"type"`
 	Status    int      `json:"status"`
+	Groups    []string `json:"groups"`
 	TestModel string   `json:"test_model,omitempty"`
 	Models    []string `json:"models"`
 }
@@ -135,9 +177,30 @@ func getChannelHealthTextTestRuns() []ChannelHealthTextTestRun {
 	for i := range channelHealthTextTestRuns {
 		run := channelHealthTextTestRuns[len(channelHealthTextTestRuns)-1-i]
 		run.Items = slices.Clone(run.Items)
+		run.Scoreboard = slices.Clone(run.Scoreboard)
 		out[i] = run
 	}
 	return out
+}
+
+func normalizeTextTestChannelGroups(raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	groups := make([]string, 0, max(len(raw), 1))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		groups = append(groups, trimmed)
+	}
+	if len(groups) == 0 {
+		return []string{"default"}
+	}
+	return groups
 }
 
 func resolveChannelHealthTextTestTargets(
@@ -146,6 +209,10 @@ func resolveChannelHealthTextTestTargets(
 ) []channelHealthTextTestTarget {
 	cfg = operation_setting.NormalizeChannelHealthTextTestSetting(cfg)
 
+	groupFilter := make(map[string]struct{}, len(cfg.Groups))
+	for _, g := range cfg.Groups {
+		groupFilter[g] = struct{}{}
+	}
 	channelFilter := make(map[int]struct{}, len(cfg.ChannelIDs))
 	for _, id := range cfg.ChannelIDs {
 		channelFilter[id] = struct{}{}
@@ -155,6 +222,18 @@ func resolveChannelHealthTextTestTargets(
 	for _, ch := range channels {
 		if ch == nil || ch.Id <= 0 || ch.Status != common.ChannelStatusEnabled {
 			continue
+		}
+		if len(groupFilter) > 0 {
+			matchedGroup := false
+			for _, g := range normalizeTextTestChannelGroups(ch.GetGroups()) {
+				if _, ok := groupFilter[g]; ok {
+					matchedGroup = true
+					break
+				}
+			}
+			if !matchedGroup {
+				continue
+			}
 		}
 		if len(channelFilter) > 0 {
 			if _, ok := channelFilter[ch.Id]; !ok {
@@ -537,6 +616,116 @@ func truncatePreviewText(raw string, maxRunes int) string {
 	return string(runes[:maxRunes-1]) + "…"
 }
 
+type channelHealthTextTestJob struct {
+	Target channelHealthTextTestTarget
+	Case   operation_setting.ChannelHealthTextTestCase
+}
+
+func buildTextTestScoreboard(items []ChannelHealthTextTestItemResult) ([]ChannelHealthTextTestScoreRow, float64, int) {
+	type scoreAcc struct {
+		row            ChannelHealthTextTestScoreRow
+		totalLatencyMs int64
+		totalReasoning int
+		catEarned      map[string]int
+		catTotal       map[string]int
+	}
+	byKey := make(map[string]*scoreAcc)
+	for _, item := range items {
+		key := fmt.Sprintf("%d:%s", item.ChannelId, item.ModelName)
+		acc := byKey[key]
+		if acc == nil {
+			acc = &scoreAcc{
+				row: ChannelHealthTextTestScoreRow{
+					ChannelId:     item.ChannelId,
+					ChannelGroups: slices.Clone(item.ChannelGroups),
+					ChannelType:   item.ChannelType,
+					ModelName:     item.ModelName,
+				},
+				catEarned: make(map[string]int),
+				catTotal:  make(map[string]int),
+			}
+			byKey[key] = acc
+		}
+		weight := max(item.CaseWeight, 1)
+		cat := item.CaseCategory
+		if cat == "" {
+			cat = "custom"
+		}
+		acc.row.TotalCases++
+		acc.row.TotalWeight += weight
+		acc.catTotal[cat] += weight
+		acc.totalLatencyMs += item.LatencyMs
+		acc.totalReasoning += item.ReasoningTokens
+		acc.row.TotalTokens += item.PromptTokens + item.CompletionTokens
+
+		if item.Success {
+			acc.row.PassedCases++
+			acc.row.EarnedWeight += weight
+			acc.catEarned[cat] += weight
+		} else {
+			acc.row.FailedCases++
+		}
+		if item.AnswerMatched != nil && !*item.AnswerMatched {
+			acc.row.MismatchedCases++
+		}
+	}
+
+	rows := make([]ChannelHealthTextTestScoreRow, 0, len(byKey))
+	maxScoreByModel := make(map[string]float64, len(byKey))
+	for _, acc := range byKey {
+		row := acc.row
+		if row.TotalWeight > 0 {
+			row.Score = math.Round(float64(row.EarnedWeight)/float64(row.TotalWeight)*1000) / 10
+		}
+		if row.TotalCases > 0 {
+			row.AvgLatencyMs = acc.totalLatencyMs / int64(row.TotalCases)
+			row.AvgReasoningToks = acc.totalReasoning / row.TotalCases
+		}
+		if len(acc.catTotal) > 0 {
+			row.CategoryScores = make(map[string]float64, len(acc.catTotal))
+			for cat, tot := range acc.catTotal {
+				if tot > 0 {
+					row.CategoryScores[cat] = math.Round(float64(acc.catEarned[cat])/float64(tot)*1000) / 10
+				}
+			}
+		}
+		if row.Score > maxScoreByModel[row.ModelName] {
+			maxScoreByModel[row.ModelName] = row.Score
+		}
+		rows = append(rows, row)
+	}
+
+	var scoreSum float64
+	suspectedCount := 0
+	for i := range rows {
+		peerMax := maxScoreByModel[rows[i].ModelName]
+		if rows[i].Score < 60 || (peerMax-rows[i].Score >= 25 && rows[i].TotalCases > 0) {
+			rows[i].SuspectedDegrade = true
+			suspectedCount++
+		}
+		scoreSum += rows[i].Score
+	}
+
+	slices.SortFunc(rows, func(a, b ChannelHealthTextTestScoreRow) int {
+		if r := cmp.Compare(b.Score, a.Score); r != 0 {
+			return r
+		}
+		if r := cmp.Compare(a.AvgLatencyMs, b.AvgLatencyMs); r != 0 {
+			return r
+		}
+		if r := cmp.Compare(a.ChannelId, b.ChannelId); r != 0 {
+			return r
+		}
+		return cmp.Compare(a.ModelName, b.ModelName)
+	})
+
+	avgScore := 0.0
+	if len(rows) > 0 {
+		avgScore = math.Round(scoreSum/float64(len(rows))*10) / 10
+	}
+	return rows, avgScore, suspectedCount
+}
+
 func runChannelHealthTextTestBatch(
 	ctx context.Context,
 	cfg operation_setting.ChannelHealthTextTestSetting,
@@ -547,39 +736,63 @@ func runChannelHealthTextTestBatch(
 	execFn channelHealthTextTestExecutor,
 ) ChannelHealthTextTestRun {
 	cfg = operation_setting.NormalizeChannelHealthTextTestSetting(cfg)
+	cases := operation_setting.EffectiveTextTestCases(cfg)
+	jobs := make([]channelHealthTextTestJob, 0, len(targets)*len(cases))
+	for _, target := range targets {
+		for _, tc := range cases {
+			jobs = append(jobs, channelHealthTextTestJob{
+				Target: target,
+				Case:   tc,
+			})
+		}
+	}
+
 	started := time.Now()
 	runID := fmt.Sprintf("tt_%d_%d", started.Unix(), channelHealthTextTestRunSeq.Add(1))
+	summaryPrompt := cfg.Prompt
+	if len(cases) > 0 {
+		summaryPrompt = cases[0].Prompt
+	}
 	run := ChannelHealthTextTestRun{
 		ID:              runID,
 		Trigger:         trigger,
-		Prompt:          cfg.Prompt,
+		Prompt:          summaryPrompt,
+		CaseCount:       len(cases),
 		ReasoningEffort: cfg.ReasoningEffort,
 		ThinkingBudget:  cfg.ThinkingBudget,
 		ExpectedAnswer:  cfg.ExpectedAnswer,
 		MatchMode:       cfg.MatchMode,
 		StartedAt:       started.Unix(),
-		Total:           len(targets),
-		Items:           make([]ChannelHealthTextTestItemResult, len(targets)),
+		Total:           len(jobs),
+		Items:           make([]ChannelHealthTextTestItemResult, len(jobs)),
 	}
-	if len(targets) == 0 {
+	if len(jobs) == 0 {
 		run.FinishedAt = time.Now().Unix()
 		run.DurationMs = max(time.Since(started).Milliseconds(), int64(1))
 		return run
 	}
 
-	concurrency := min(max(cfg.Concurrency, 1), len(targets))
+	concurrency := min(max(cfg.Concurrency, 1), len(jobs))
 	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
 	sem := make(chan struct{}, concurrency)
 
 	var wg sync.WaitGroup
-	for i, target := range targets {
+	for i, job := range jobs {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
 			itemCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 
-			outcome := execFn(itemCtx, target.Channel, testUserID, target.Model, cfg)
+			caseCfg := cfg
+			caseCfg.Prompt = job.Case.Prompt
+			if strings.TrimSpace(job.Case.SystemPrompt) != "" {
+				caseCfg.SystemPrompt = job.Case.SystemPrompt
+			}
+			caseCfg.ExpectedAnswer = job.Case.ExpectedAnswer
+			caseCfg.MatchMode = job.Case.MatchMode
+
+			outcome := execFn(itemCtx, job.Target.Channel, testUserID, job.Target.Model, caseCfg)
 			testedAt := time.Now().Unix()
 
 			itemSuccess := outcome.RequestOK
@@ -589,23 +802,29 @@ func runChannelHealthTextTestBatch(
 			var answerMatched *bool
 
 			if outcome.RequestOK {
-				answerMatched = evaluateTextTestAnswer(outcome.ReplyPreview, cfg.ExpectedAnswer, cfg.MatchMode)
+				answerMatched = evaluateTextTestAnswer(outcome.ReplyPreview, caseCfg.ExpectedAnswer, caseCfg.MatchMode)
 				if answerMatched != nil && !*answerMatched && cfg.FailOnMismatch {
 					itemSuccess = false
 					statusCode = 0
 					errorCode = "iq_answer_mismatch"
 					errorMsg = truncatePreviewText(
-						fmt.Sprintf("Answer mismatch (expected %q, got %q)", cfg.ExpectedAnswer, outcome.ReplyPreview),
+						fmt.Sprintf("Answer mismatch (expected %q, got %q)", caseCfg.ExpectedAnswer, outcome.ReplyPreview),
 						maxTextTestReplyPreviewRunes,
 					)
 				}
 			}
 
 			item := ChannelHealthTextTestItemResult{
-				ChannelId:        target.Channel.Id,
-				ChannelName:      target.Channel.Name,
-				ChannelType:      target.Channel.Type,
-				ModelName:        target.Model,
+				ChannelId:        job.Target.Channel.Id,
+				ChannelGroups:    normalizeTextTestChannelGroups(job.Target.Channel.GetGroups()),
+				ChannelType:      job.Target.Channel.Type,
+				ModelName:        job.Target.Model,
+				CaseID:           job.Case.ID,
+				CaseTitle:        job.Case.Title,
+				CaseCategory:     job.Case.Category,
+				CaseDifficulty:   job.Case.Difficulty,
+				CaseWeight:       max(job.Case.Weight, 1),
+				ExpectedAnswer:   caseCfg.ExpectedAnswer,
 				Success:          itemSuccess,
 				AnswerMatched:    answerMatched,
 				LatencyMs:        outcome.LatencyMs,
@@ -624,8 +843,8 @@ func runChannelHealthTextTestBatch(
 
 			if cfg.RecordToHealth && store != nil {
 				store.Record(channelhealth.AttemptSample{
-					ChannelId:    target.Channel.Id,
-					Model:        target.Model,
+					ChannelId:    job.Target.Channel.Id,
+					Model:        job.Target.Model,
 					Success:      itemSuccess,
 					LatencyMs:    outcome.LatencyMs,
 					StatusCode:   statusCode,
@@ -635,7 +854,7 @@ func runChannelHealthTextTestBatch(
 					Timestamp:    testedAt,
 				})
 				if !itemSuccess {
-					service.EvaluateChannelHealthAutoBanAsync(target.Channel.Id, target.Model)
+					service.EvaluateChannelHealthAutoBanAsync(job.Target.Channel.Id, job.Target.Model)
 				}
 			}
 		})
@@ -652,6 +871,8 @@ func runChannelHealthTextTestBatch(
 			run.Mismatched++
 		}
 	}
+	run.Scoreboard, run.Score, run.SuspectedDegrades = buildTextTestScoreboard(run.Items)
+
 	slices.SortFunc(run.Items, func(a, b ChannelHealthTextTestItemResult) int {
 		if a.Success != b.Success {
 			if !a.Success {
@@ -662,7 +883,10 @@ func runChannelHealthTextTestBatch(
 		if r := cmp.Compare(a.ChannelId, b.ChannelId); r != 0 {
 			return r
 		}
-		return cmp.Compare(a.ModelName, b.ModelName)
+		if r := cmp.Compare(a.ModelName, b.ModelName); r != 0 {
+			return r
+		}
+		return cmp.Compare(a.CaseID, b.CaseID)
 	})
 
 	run.FinishedAt = time.Now().Unix()
@@ -677,7 +901,7 @@ func RunChannelHealthTextTest(ctx context.Context, cfg operation_setting.Channel
 		ctx = context.Background()
 	}
 	if !channelHealthTextTestRunning.CompareAndSwap(false, true) {
-		return ChannelHealthTextTestRun{}, fmt.Errorf("a scheduled text test is already running")
+		return ChannelHealthTextTestRun{}, errTextTestAlreadyRunning
 	}
 	defer channelHealthTextTestRunning.Store(false)
 
@@ -693,7 +917,12 @@ func RunChannelHealthTextTest(ctx context.Context, cfg operation_setting.Channel
 	if err != nil {
 		return ChannelHealthTextTestRun{}, err
 	}
+	cfg = operation_setting.NormalizeChannelHealthTextTestSetting(cfg)
 	targets := resolveChannelHealthTextTestTargets(channels, cfg)
+	cases := operation_setting.EffectiveTextTestCases(cfg)
+	if totalJobs := len(targets) * len(cases); totalJobs > maxChannelHealthTextTestJobs {
+		return ChannelHealthTextTestRun{}, fmt.Errorf("%w (%d > %d)", errTextTestBatchTooLarge, totalJobs, maxChannelHealthTextTestJobs)
+	}
 	run := runChannelHealthTextTestBatch(ctx, cfg, targets, testUserID, trigger, channelhealth.DefaultStore(), executeSingleChannelTextTest)
 	recordChannelHealthTextTestRun(run)
 	common.SysLog(common.LogText(
@@ -707,13 +936,17 @@ func buildChannelHealthTextTestPayload() (gin.H, error) {
 	cfg := operation_setting.GetChannelHealthTextTestSetting()
 	now := time.Now()
 
-	channels, err := model.GetAllChannels(0, 0, true, false)
-	if err != nil {
+	var channels []*model.Channel
+	if err := model.DB.
+		Select("id", "type", "status", "group", "test_model", "models").
+		Order("id DESC").
+		Find(&channels).Error; err != nil {
 		return nil, err
 	}
 
 	channelOptions := make([]ChannelHealthTextTestChannelOption, 0, len(channels))
 	modelSet := make(map[string]struct{})
+	groupSet := make(map[string]struct{})
 	for _, ch := range channels {
 		if ch == nil || ch.Id <= 0 {
 			continue
@@ -730,15 +963,21 @@ func buildChannelHealthTextTestPayload() (gin.H, error) {
 				modelSet[trimmed] = struct{}{}
 			}
 		}
+		groups := normalizeTextTestChannelGroups(ch.GetGroups())
+		if ch.Status == common.ChannelStatusEnabled {
+			for _, g := range groups {
+				groupSet[g] = struct{}{}
+			}
+		}
 		testModel := ""
 		if ch.TestModel != nil {
 			testModel = strings.TrimSpace(*ch.TestModel)
 		}
 		channelOptions = append(channelOptions, ChannelHealthTextTestChannelOption{
 			ID:        ch.Id,
-			Name:      ch.Name,
 			Type:      ch.Type,
 			Status:    ch.Status,
+			Groups:    groups,
 			TestModel: testModel,
 			Models:    cleaned,
 		})
@@ -749,12 +988,19 @@ func buildChannelHealthTextTestPayload() (gin.H, error) {
 	}
 	slices.Sort(availableModels)
 
+	availableGroups := make([]string, 0, len(groupSet))
+	for g := range groupSet {
+		availableGroups = append(availableGroups, g)
+	}
+	slices.Sort(availableGroups)
+
 	return gin.H{
 		"config":           cfg,
 		"running":          channelHealthTextTestRunning.Load(),
 		"next_run_at":      operation_setting.ComputeNextTextTestRunAt(cfg, now),
 		"runs":             getChannelHealthTextTestRuns(),
 		"available_models": availableModels,
+		"available_groups": availableGroups,
 		"channels":         channelOptions,
 	}, nil
 }
@@ -777,8 +1023,14 @@ func GetChannelHealthTextTestConfig(c *gin.Context) {
 // UpdateChannelHealthTextTestConfig validates and persists the scheduled text
 // test policy to options so it survives restarts and syncs across nodes.
 func UpdateChannelHealthTextTestConfig(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxChannelHealthTextTestBodyBytes)
 	var req operation_setting.ChannelHealthTextTestSetting
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			common.ApiErrorStatus(c, http.StatusRequestEntityTooLarge, common.NewMessage("Request body too large"))
+			return
+		}
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
@@ -836,6 +1088,7 @@ func UpdateChannelHealthTextTestConfig(c *gin.Context) {
 		"run_at":           req.RunAt,
 		"reasoning_effort": req.ReasoningEffort,
 		"models_count":     len(req.Models),
+		"groups_count":     len(req.Groups),
 		"channels_count":   len(req.ChannelIDs),
 		"record_to_health": req.RecordToHealth,
 	})
@@ -858,9 +1111,15 @@ type runChannelHealthTextTestRequest struct {
 // RunChannelHealthTextTestNow runs a manual text/IQ test pass immediately using
 // either the optional request config draft or the persisted config.
 func RunChannelHealthTextTestNow(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxChannelHealthTextTestBodyBytes)
 	var req runChannelHealthTextTestRequest
 	if c.Request.ContentLength > 0 {
 		if err := c.ShouldBindJSON(&req); err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				common.ApiErrorStatus(c, http.StatusRequestEntityTooLarge, common.NewMessage("Request body too large"))
+				return
+			}
 			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 			return
 		}
@@ -888,7 +1147,17 @@ func RunChannelHealthTextTestNow(c *gin.Context) {
 
 	run, err := RunChannelHealthTextTest(runCtx, cfg, "manual", testUserID)
 	if err != nil {
-		common.ApiErrorStatus(c, http.StatusConflict, err)
+		switch {
+		case errors.Is(err, errTextTestAlreadyRunning):
+			common.ApiErrorStatus(c, http.StatusConflict, err)
+		case errors.Is(err, errTextTestBatchTooLarge):
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(
+				"Too many test probes in a single run (max {{max}}). Please narrow down channels, groups, models, or questions.",
+				map[string]any{"max": maxChannelHealthTextTestJobs},
+			))
+		default:
+			common.ApiErrorStatus(c, http.StatusInternalServerError, err)
+		}
 		return
 	}
 
@@ -899,6 +1168,7 @@ func RunChannelHealthTextTestNow(c *gin.Context) {
 		"mismatched":       run.Mismatched,
 		"reasoning_effort": cfg.ReasoningEffort,
 		"models":           len(cfg.Models),
+		"groups":           len(cfg.Groups),
 		"channels":         len(cfg.ChannelIDs),
 	})
 

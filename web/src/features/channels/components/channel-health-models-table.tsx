@@ -142,6 +142,8 @@ function ModelStatusActionButton(props: {
   )
 }
 
+const INITIAL_VISIBLE_MODELS = 50
+
 export function ChannelHealthModelsTable(props: ChannelHealthModelsTableProps) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -149,6 +151,7 @@ export function ChannelHealthModelsTable(props: ChannelHealthModelsTableProps) {
   const [statusFilter, setStatusFilter] =
     useState<ChannelHealthModelFilter>('all')
   const [sortBy, setSortBy] = useState<ChannelHealthModelSort>('severity')
+  const [showAllModels, setShowAllModels] = useState(false)
   const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>(
     {}
   )
@@ -189,6 +192,15 @@ export function ChannelHealthModelsTable(props: ChannelHealthModelsTableProps) {
     [props.models, search, statusFilter, props.selectedErrorCodeKey, sortBy]
   )
 
+  const canToggleAllModels = visibleModels.length > INITIAL_VISIBLE_MODELS
+  const displayedModels = useMemo(
+    () =>
+      showAllModels || !canToggleAllModels
+        ? visibleModels
+        : visibleModels.slice(0, INITIAL_VISIBLE_MODELS),
+    [visibleModels, showAllModels, canToggleAllModels]
+  )
+
   const toggleExpand = (modelName: string) => {
     setExpandedModels((prev) => ({
       ...prev,
@@ -226,7 +238,10 @@ export function ChannelHealthModelsTable(props: ChannelHealthModelsTableProps) {
                       ? 'bg-background text-foreground font-medium shadow-2xs hover:bg-background'
                       : 'text-muted-foreground hover:text-foreground'
                   )}
-                  onClick={() => setStatusFilter(option.value)}
+                  onClick={() => {
+                    setStatusFilter(option.value)
+                    setShowAllModels(false)
+                  }}
                 >
                   {option.dotClass && (
                     <span
@@ -266,7 +281,10 @@ export function ChannelHealthModelsTable(props: ChannelHealthModelsTableProps) {
             <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2' />
             <Input
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                setSearch(event.target.value)
+                setShowAllModels(false)
+              }}
               placeholder={t('Filter models...')}
               className='h-8 pl-8 text-xs'
             />
@@ -306,116 +324,116 @@ export function ChannelHealthModelsTable(props: ChannelHealthModelsTableProps) {
           )}
         />
       ) : (
-        <div className='overflow-x-auto'>
-          <Table className='[&_td]:px-4 [&_th]:px-4'>
-            <TableHeader>
-              <TableRow className='bg-muted/30 hover:bg-muted/30 border-b'>
-                <TableHead className='min-w-[200px] text-xs font-medium'>
-                  {t('Model')}
-                </TableHead>
-                <TableHead className='w-[92px] text-xs font-medium whitespace-nowrap'>
-                  {t('Status')}
-                </TableHead>
-                <TableHead className='w-[164px] text-xs font-medium whitespace-nowrap'>
-                  {t('Success Rate')}
-                </TableHead>
-                <TableHead className='w-[156px] text-xs font-medium whitespace-nowrap'>
-                  {t('Error Frequency')}
-                </TableHead>
-                <TableHead className='w-[96px] text-xs font-medium whitespace-nowrap'>
-                  {t('Avg Latency')}
-                </TableHead>
-                <TableHead className='min-w-[210px] text-xs font-medium'>
-                  {t('Error Codes')}
-                </TableHead>
-                <TableHead className='w-[92px] text-right text-xs font-medium whitespace-nowrap'>
-                  {t('Last Error')}
-                </TableHead>
-                {props.onToggleModelStatus && (
-                  <TableHead className='w-[88px] text-right text-xs font-medium whitespace-nowrap'>
-                    {t('Actions')}
+        <TooltipProvider delay={100}>
+          <div className='overflow-x-auto'>
+            <Table className='[&_td]:px-4 [&_th]:px-4'>
+              <TableHeader>
+                <TableRow className='bg-muted/30 hover:bg-muted/30 border-b'>
+                  <TableHead className='min-w-[200px] text-xs font-medium'>
+                    {t('Model')}
                   </TableHead>
-                )}
-              </TableRow>
-            </TableHeader>
-            <TableBody className='[&>tr]:h-auto'>
-              {visibleModels.map((model) => {
-                const statusMeta = getHealthStatusMeta(model.status)
-                const hasErrors = model.error_codes.length > 0
-                const isExpanded = Boolean(expandedModels[model.model_name])
-                const freq = formatErrorFrequency(
-                  model.errors_per_hour,
-                  model.errors_per_minute,
-                  locale
-                )
-                const progressWidth =
-                  model.total_requests > 0
-                    ? Math.max(2, Math.round(model.success_rate * 100))
-                    : 0
-                const modelIconKey = resolveModelIconKey(model.model_name)
-                const modelIcon = modelIconKey
-                  ? getLobeIcon(modelIconKey, 14)
-                  : null
+                  <TableHead className='w-[92px] text-xs font-medium whitespace-nowrap'>
+                    {t('Status')}
+                  </TableHead>
+                  <TableHead className='w-[164px] text-xs font-medium whitespace-nowrap'>
+                    {t('Success Rate')}
+                  </TableHead>
+                  <TableHead className='w-[156px] text-xs font-medium whitespace-nowrap'>
+                    {t('Error Frequency')}
+                  </TableHead>
+                  <TableHead className='w-[96px] text-xs font-medium whitespace-nowrap'>
+                    {t('Avg Latency')}
+                  </TableHead>
+                  <TableHead className='min-w-[210px] text-xs font-medium'>
+                    {t('Error Codes')}
+                  </TableHead>
+                  <TableHead className='w-[92px] text-right text-xs font-medium whitespace-nowrap'>
+                    {t('Last Error')}
+                  </TableHead>
+                  {props.onToggleModelStatus && (
+                    <TableHead className='w-[88px] text-right text-xs font-medium whitespace-nowrap'>
+                      {t('Actions')}
+                    </TableHead>
+                  )}
+                </TableRow>
+              </TableHeader>
+              <TableBody className='[&>tr]:h-auto'>
+                {displayedModels.map((model) => {
+                  const statusMeta = getHealthStatusMeta(model.status)
+                  const hasErrors = model.error_codes.length > 0
+                  const isExpanded = Boolean(expandedModels[model.model_name])
+                  const freq = formatErrorFrequency(
+                    model.errors_per_hour,
+                    model.errors_per_minute,
+                    locale
+                  )
+                  const progressWidth =
+                    model.total_requests > 0
+                      ? Math.max(2, Math.round(model.success_rate * 100))
+                      : 0
+                  const modelIconKey = resolveModelIconKey(model.model_name)
+                  const modelIcon = modelIconKey
+                    ? getLobeIcon(modelIconKey, 14)
+                    : null
 
-                return (
-                  <Fragment key={model.model_name}>
-                    <TableRow
-                      className={cn(
-                        'transition-colors',
-                        hasErrors && 'cursor-pointer',
-                        isExpanded && 'bg-muted/35'
-                      )}
-                      onClick={() => {
-                        if (hasErrors) {
-                          toggleExpand(model.model_name)
-                        }
-                      }}
-                    >
-                      <TableCell className='py-3'>
-                        <div className='flex items-center gap-2'>
-                          {hasErrors ? (
-                            <Button
-                              type='button'
-                              variant='ghost'
-                              size='icon-sm'
-                              className='-ml-1.5 size-6 shrink-0 rounded-md'
-                              aria-label={t('Toggle error details')}
-                              aria-expanded={isExpanded}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                toggleExpand(model.model_name)
-                              }}
-                            >
-                              {isExpanded ? (
-                                <ChevronDown className='size-3.5' />
-                              ) : (
-                                <ChevronRight className='size-3.5' />
-                              )}
-                            </Button>
-                          ) : (
-                            <span className='-ml-1.5 inline-block w-6 shrink-0' />
-                          )}
-                          <span
-                            aria-hidden='true'
-                            className='border-border/60 bg-background flex size-6 shrink-0 items-center justify-center rounded-md border'
-                          >
-                            {modelIcon ?? (
-                              <Cpu className='text-muted-foreground size-3.5' />
+                  return (
+                    <Fragment key={model.model_name}>
+                      <TableRow
+                        className={cn(
+                          'transition-colors',
+                          hasErrors && 'cursor-pointer',
+                          isExpanded && 'bg-muted/35'
+                        )}
+                        onClick={() => {
+                          if (hasErrors) {
+                            toggleExpand(model.model_name)
+                          }
+                        }}
+                      >
+                        <TableCell className='py-3'>
+                          <div className='flex items-center gap-2'>
+                            {hasErrors ? (
+                              <Button
+                                type='button'
+                                variant='ghost'
+                                size='icon-sm'
+                                className='-ml-1.5 size-6 shrink-0 rounded-md'
+                                aria-label={t('Toggle error details')}
+                                aria-expanded={isExpanded}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  toggleExpand(model.model_name)
+                                }}
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className='size-3.5' />
+                                ) : (
+                                  <ChevronRight className='size-3.5' />
+                                )}
+                              </Button>
+                            ) : (
+                              <span className='-ml-1.5 inline-block w-6 shrink-0' />
                             )}
-                          </span>
-                          <div className='flex min-w-0 flex-wrap items-center gap-1.5'>
                             <span
-                              className={cn(
-                                'font-mono text-xs font-medium',
-                                model.disabled
-                                  ? 'text-muted-foreground line-through'
-                                  : 'text-foreground'
-                              )}
+                              aria-hidden='true'
+                              className='border-border/60 bg-background flex size-6 shrink-0 items-center justify-center rounded-md border'
                             >
-                              {model.model_name}
+                              {modelIcon ?? (
+                                <Cpu className='text-muted-foreground size-3.5' />
+                              )}
                             </span>
-                            {model.disabled && (
-                              <TooltipProvider delay={80}>
+                            <div className='flex min-w-0 flex-wrap items-center gap-1.5'>
+                              <span
+                                className={cn(
+                                  'font-mono text-xs font-medium',
+                                  model.disabled
+                                    ? 'text-muted-foreground line-through'
+                                    : 'text-foreground'
+                                )}
+                              >
+                                {model.model_name}
+                              </span>
+                              {model.disabled && (
                                 <Tooltip>
                                   <TooltipTrigger
                                     render={<span className='inline-flex' />}
@@ -451,116 +469,115 @@ export function ChannelHealthModelsTable(props: ChannelHealthModelsTableProps) {
                                     )}
                                   </TooltipContent>
                                 </Tooltip>
-                              </TooltipProvider>
-                            )}
-                            {!model.configured && (
-                              <Badge
-                                variant='outline'
-                                className='border-border/70 bg-muted/60 text-muted-foreground h-4 rounded px-1.5 text-[10px] font-normal'
-                              >
-                                {t('Unconfigured')}
-                              </Badge>
-                            )}
+                              )}
+                              {!model.configured && (
+                                <Badge
+                                  variant='outline'
+                                  className='border-border/70 bg-muted/60 text-muted-foreground h-4 rounded px-1.5 text-[10px] font-normal'
+                                >
+                                  {t('Unconfigured')}
+                                </Badge>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      </TableCell>
+                        </TableCell>
 
-                      <TableCell className='py-3'>
-                        <Badge
-                          variant='outline'
-                          className={cn(
-                            'h-5 gap-1 rounded-md px-1.5 text-[11px] font-medium',
-                            statusMeta.badgeClass
-                          )}
-                        >
-                          <span
+                        <TableCell className='py-3'>
+                          <Badge
+                            variant='outline'
                             className={cn(
-                              'size-1.5 shrink-0 rounded-full',
-                              statusMeta.dotClass
+                              'h-5 gap-1 rounded-md px-1.5 text-[11px] font-medium',
+                              statusMeta.badgeClass
                             )}
-                            aria-hidden='true'
-                          />
-                          {t(statusMeta.labelKey)}
-                        </Badge>
-                      </TableCell>
+                          >
+                            <span
+                              className={cn(
+                                'size-1.5 shrink-0 rounded-full',
+                                statusMeta.dotClass
+                              )}
+                              aria-hidden='true'
+                            />
+                            {t(statusMeta.labelKey)}
+                          </Badge>
+                        </TableCell>
 
-                      <TableCell className='py-3'>
-                        {model.total_requests > 0 ? (
-                          <div className='space-y-1.5'>
-                            <div className='flex items-baseline justify-between gap-2 text-xs tabular-nums'>
-                              <span
-                                className={cn(
-                                  'font-mono font-semibold',
-                                  statusMeta.textClass
-                                )}
-                              >
-                                {formatHealthPercent(
-                                  model.success_rate,
-                                  locale
-                                )}
-                              </span>
-                              <span
-                                data-table-text='secondary'
-                                className='text-muted-foreground font-mono text-[11px]'
-                              >
-                                {formatNumber(model.success_count, locale)}/
-                                {formatNumber(model.total_requests, locale)}
-                              </span>
+                        <TableCell className='py-3'>
+                          {model.total_requests > 0 ? (
+                            <div className='space-y-1.5'>
+                              <div className='flex items-baseline justify-between gap-2 text-xs tabular-nums'>
+                                <span
+                                  className={cn(
+                                    'font-mono font-semibold',
+                                    statusMeta.textClass
+                                  )}
+                                >
+                                  {formatHealthPercent(
+                                    model.success_rate,
+                                    locale
+                                  )}
+                                </span>
+                                <span
+                                  data-table-text='secondary'
+                                  className='text-muted-foreground font-mono text-[11px]'
+                                >
+                                  {formatNumber(model.success_count, locale)}/
+                                  {formatNumber(model.total_requests, locale)}
+                                </span>
+                              </div>
+                              <div className='bg-muted/80 h-1.5 w-full overflow-hidden rounded-full'>
+                                <div
+                                  className={cn(
+                                    'h-full rounded-full transition-all',
+                                    statusMeta.barClass
+                                  )}
+                                  style={{ width: `${progressWidth}%` }}
+                                />
+                              </div>
                             </div>
-                            <div className='bg-muted/80 h-1.5 w-full overflow-hidden rounded-full'>
+                          ) : (
+                            <span className='text-muted-foreground font-mono text-xs'>
+                              --
+                            </span>
+                          )}
+                        </TableCell>
+
+                        <TableCell className='py-3'>
+                          {model.error_count > 0 ? (
+                            <div className='space-y-0.5 text-xs tabular-nums'>
+                              <div className='font-mono font-semibold text-rose-600 dark:text-rose-400'>
+                                {freq.value}
+                                <span className='font-sans text-[11px] font-normal'>
+                                  {t(freq.unitKey)}
+                                </span>
+                              </div>
                               <div
-                                className={cn(
-                                  'h-full rounded-full transition-all',
-                                  statusMeta.barClass
-                                )}
-                                style={{ width: `${progressWidth}%` }}
-                              />
+                                data-table-text='secondary'
+                                className='text-muted-foreground text-[11px]'
+                              >
+                                {t('{{count}} errors', {
+                                  count: model.error_count,
+                                })}{' '}
+                                ·{' '}
+                                {formatHealthPercent(model.error_rate, locale)}
+                              </div>
                             </div>
-                          </div>
-                        ) : (
-                          <span className='text-muted-foreground font-mono text-xs'>
-                            --
-                          </span>
-                        )}
-                      </TableCell>
+                          ) : (
+                            <span className='text-muted-foreground font-mono text-xs'>
+                              0
+                            </span>
+                          )}
+                        </TableCell>
 
-                      <TableCell className='py-3'>
-                        {model.error_count > 0 ? (
-                          <div className='space-y-0.5 text-xs tabular-nums'>
-                            <div className='font-mono font-semibold text-rose-600 dark:text-rose-400'>
-                              {freq.value}
-                              <span className='font-sans text-[11px] font-normal'>
-                                {t(freq.unitKey)}
-                              </span>
-                            </div>
-                            <div
-                              data-table-text='secondary'
-                              className='text-muted-foreground text-[11px]'
-                            >
-                              {t('{{count}} errors', {
-                                count: model.error_count,
-                              })}{' '}
-                              · {formatHealthPercent(model.error_rate, locale)}
-                            </div>
-                          </div>
-                        ) : (
-                          <span className='text-muted-foreground font-mono text-xs'>
-                            0
-                          </span>
-                        )}
-                      </TableCell>
+                        <TableCell className='py-3 font-mono text-xs tabular-nums'>
+                          {formatHealthLatency(model.avg_latency_ms, locale)}
+                        </TableCell>
 
-                      <TableCell className='py-3 font-mono text-xs tabular-nums'>
-                        {formatHealthLatency(model.avg_latency_ms, locale)}
-                      </TableCell>
-
-                      <TableCell className='py-3'>
-                        {model.error_codes.length === 0 ? (
-                          <span className='text-muted-foreground text-xs'>
-                            -
-                          </span>
-                        ) : (
-                          <TooltipProvider delay={100}>
+                        <TableCell className='py-3'>
+                          {model.error_codes.length === 0 ? (
+                            <span className='text-muted-foreground text-xs'>
+                              -
+                            </span>
+                          ) : (
                             <div className='flex flex-wrap items-center gap-1.5'>
                               {model.error_codes.slice(0, 3).map((codeStat) => {
                                 const codeFreq = formatErrorFrequency(
@@ -625,138 +642,164 @@ export function ChannelHealthModelsTable(props: ChannelHealthModelsTableProps) {
                                 </Badge>
                               )}
                             </div>
-                          </TooltipProvider>
-                        )}
-                      </TableCell>
-
-                      <TableCell className='py-3 text-right text-xs whitespace-nowrap'>
-                        {model.last_error_at > 0 ? (
-                          <span
-                            className='text-muted-foreground'
-                            title={formatTimestampToDate(model.last_error_at)}
-                          >
-                            {formatRelativeTime(model.last_error_at, locale)}
-                          </span>
-                        ) : (
-                          <span className='text-muted-foreground'>-</span>
-                        )}
-                      </TableCell>
-
-                      {props.onToggleModelStatus && (
-                        <TableCell className='py-3 text-right whitespace-nowrap'>
-                          <ModelStatusActionButton
-                            configured={model.configured}
-                            disabled={Boolean(model.disabled)}
-                            pending={props.pendingModelName === model.model_name}
-                            onToggle={(nextDisabled) =>
-                              props.onToggleModelStatus?.(
-                                model.model_name,
-                                nextDisabled
-                              )
-                            }
-                          />
+                          )}
                         </TableCell>
-                      )}
-                    </TableRow>
 
-                    {isExpanded && hasErrors && (
-                      <TableRow className='bg-muted/20 hover:bg-muted/20'>
-                        <TableCell
-                          colSpan={props.onToggleModelStatus ? 8 : 7}
-                          className='px-5 py-3.5'
-                        >
-                          <div className='border-primary/40 space-y-2.5 border-l-2 pl-3.5'>
-                            <div className='flex items-center justify-between gap-2'>
-                              <span className='text-foreground text-xs font-semibold'>
-                                {t('Error Code Breakdown')} ·{' '}
-                                <span className='font-mono'>
-                                  {model.model_name}
+                        <TableCell className='py-3 text-right text-xs whitespace-nowrap'>
+                          {model.last_error_at > 0 ? (
+                            <span
+                              className='text-muted-foreground'
+                              title={formatTimestampToDate(model.last_error_at)}
+                            >
+                              {formatRelativeTime(model.last_error_at, locale)}
+                            </span>
+                          ) : (
+                            <span className='text-muted-foreground'>-</span>
+                          )}
+                        </TableCell>
+
+                        {props.onToggleModelStatus && (
+                          <TableCell className='py-3 text-right whitespace-nowrap'>
+                            <ModelStatusActionButton
+                              configured={model.configured}
+                              disabled={Boolean(model.disabled)}
+                              pending={
+                                props.pendingModelName === model.model_name
+                              }
+                              onToggle={(nextDisabled) =>
+                                props.onToggleModelStatus?.(
+                                  model.model_name,
+                                  nextDisabled
+                                )
+                              }
+                            />
+                          </TableCell>
+                        )}
+                      </TableRow>
+
+                      {isExpanded && hasErrors && (
+                        <TableRow className='bg-muted/20 hover:bg-muted/20'>
+                          <TableCell
+                            colSpan={props.onToggleModelStatus ? 8 : 7}
+                            className='px-5 py-3.5'
+                          >
+                            <div className='border-primary/40 space-y-2.5 border-l-2 pl-3.5'>
+                              <div className='flex items-center justify-between gap-2'>
+                                <span className='text-foreground text-xs font-semibold'>
+                                  {t('Error Code Breakdown')} ·{' '}
+                                  <span className='font-mono'>
+                                    {model.model_name}
+                                  </span>
                                 </span>
-                              </span>
-                              <span className='text-muted-foreground text-[11px] tabular-nums'>
-                                {t('{{count}} distinct error codes', {
-                                  count: model.error_codes.length,
-                                })}
-                              </span>
-                            </div>
-                            <div className='grid grid-cols-1 gap-2 md:grid-cols-2'>
-                              {model.error_codes.map((codeStat) => {
-                                const codeFreq = formatErrorFrequency(
-                                  codeStat.errors_per_hour,
-                                  codeStat.errors_per_minute,
-                                  locale
-                                )
-                                const tone = getErrorCodeTone(
-                                  codeStat.status_code,
-                                  codeStat.error_code
-                                )
-                                return (
-                                  <div
-                                    key={codeStat.key}
-                                    className='border-border/70 bg-card space-y-1.5 rounded-xl border p-3 text-xs'
-                                  >
-                                    <div className='flex flex-wrap items-center justify-between gap-2'>
-                                      <Badge
-                                        variant='outline'
-                                        className={cn(
-                                          'h-5 rounded-md px-1.5 font-mono text-[11px] font-medium',
-                                          tone.badgeClass
-                                        )}
-                                      >
-                                        {formatErrorCodeLabel(codeStat)}
-                                      </Badge>
-                                      <div className='text-muted-foreground flex items-center gap-2 text-[11px] tabular-nums'>
-                                        <span className='text-foreground font-mono font-semibold'>
-                                          {formatNumber(codeStat.count, locale)}
-                                        </span>
-                                        <span>
-                                          (
-                                          {formatHealthPercent(
-                                            codeStat.share,
-                                            locale
+                                <span className='text-muted-foreground text-[11px] tabular-nums'>
+                                  {t('{{count}} distinct error codes', {
+                                    count: model.error_codes.length,
+                                  })}
+                                </span>
+                              </div>
+                              <div className='grid grid-cols-1 gap-2 md:grid-cols-2'>
+                                {model.error_codes.map((codeStat) => {
+                                  const codeFreq = formatErrorFrequency(
+                                    codeStat.errors_per_hour,
+                                    codeStat.errors_per_minute,
+                                    locale
+                                  )
+                                  const tone = getErrorCodeTone(
+                                    codeStat.status_code,
+                                    codeStat.error_code
+                                  )
+                                  return (
+                                    <div
+                                      key={codeStat.key}
+                                      className='border-border/70 bg-card space-y-1.5 rounded-xl border p-3 text-xs'
+                                    >
+                                      <div className='flex flex-wrap items-center justify-between gap-2'>
+                                        <Badge
+                                          variant='outline'
+                                          className={cn(
+                                            'h-5 rounded-md px-1.5 font-mono text-[11px] font-medium',
+                                            tone.badgeClass
                                           )}
-                                          )
-                                        </span>
-                                        <span>·</span>
-                                        <span>
-                                          {codeFreq.value}
-                                          {t(codeFreq.unitKey)}
-                                        </span>
-                                        {codeStat.last_occurred_at > 0 && (
-                                          <span
-                                            className='inline-flex items-center gap-1'
-                                            title={formatTimestampToDate(
-                                              codeStat.last_occurred_at
-                                            )}
-                                          >
-                                            <Clock className='size-3' />
-                                            {formatRelativeTime(
-                                              codeStat.last_occurred_at,
+                                        >
+                                          {formatErrorCodeLabel(codeStat)}
+                                        </Badge>
+                                        <div className='text-muted-foreground flex items-center gap-2 text-[11px] tabular-nums'>
+                                          <span className='text-foreground font-mono font-semibold'>
+                                            {formatNumber(
+                                              codeStat.count,
                                               locale
                                             )}
                                           </span>
-                                        )}
+                                          <span>
+                                            (
+                                            {formatHealthPercent(
+                                              codeStat.share,
+                                              locale
+                                            )}
+                                            )
+                                          </span>
+                                          <span>·</span>
+                                          <span>
+                                            {codeFreq.value}
+                                            {t(codeFreq.unitKey)}
+                                          </span>
+                                          {codeStat.last_occurred_at > 0 && (
+                                            <span
+                                              className='inline-flex items-center gap-1'
+                                              title={formatTimestampToDate(
+                                                codeStat.last_occurred_at
+                                              )}
+                                            >
+                                              <Clock className='size-3' />
+                                              {formatRelativeTime(
+                                                codeStat.last_occurred_at,
+                                                locale
+                                              )}
+                                            </span>
+                                          )}
+                                        </div>
                                       </div>
+                                      {codeStat.sample_message && (
+                                        <p className='text-muted-foreground bg-muted/40 rounded-lg px-2.5 py-1.5 font-mono text-[11px] break-words'>
+                                          {codeStat.sample_message}
+                                        </p>
+                                      )}
                                     </div>
-                                    {codeStat.sample_message && (
-                                      <p className='text-muted-foreground bg-muted/40 rounded-lg px-2.5 py-1.5 font-mono text-[11px] break-words'>
-                                        {codeStat.sample_message}
-                                      </p>
-                                    )}
-                                  </div>
-                                )
-                              })}
+                                  )
+                                })}
+                              </div>
                             </div>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </Fragment>
-                )
-              })}
-            </TableBody>
-          </Table>
-        </div>
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </Fragment>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
+          {canToggleAllModels && (
+            <div className='border-border/60 bg-muted/20 flex items-center justify-between gap-2 border-t px-4 py-2.5 text-xs'>
+              <span className='text-muted-foreground font-mono tabular-nums'>
+                {formatNumber(displayedModels.length, locale)} /{' '}
+                {formatNumber(visibleModels.length, locale)}
+              </span>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='h-7 text-xs'
+                onClick={() => setShowAllModels((prev) => !prev)}
+              >
+                {showAllModels
+                  ? t('Show less')
+                  : t('Show all ({{count}})', {
+                      count: visibleModels.length,
+                    })}
+              </Button>
+            </div>
+          )}
+        </TooltipProvider>
       )}
     </section>
   )

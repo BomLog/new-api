@@ -399,6 +399,9 @@ func updatePricing() {
 			pricing.InputModalities = specs.InputModalities
 			pricing.OutputModalities = specs.OutputModalities
 			pricing.Capabilities = specs.Capabilities
+			if pricing.Tags != "" {
+				pricing.Tags = CalibrateModelTags(pricing.Tags, specs)
+			}
 		}
 		modelPrice, findPrice := ratio_setting.GetModelPrice(model, false)
 		if findPrice {

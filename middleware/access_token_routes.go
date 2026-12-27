@@ -42,6 +42,8 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/api-router.go: top level
+	"GET /api/uptime/status":              accessTokenScopeRule(service.AccessTokenScopeOf(authz.ChannelRead)),
+	"GET /api/channel/health/groups":      accessTokenAnyRule,
 	"GET /api/models":                     accessTokenScopeRule("profile:read"),
 	"GET /api/status/test":                accessTokenScopeRule("log:read"),
 	"GET /api/pricing":                    accessTokenAnyRule,
@@ -281,6 +283,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/vendors/:id":               accessTokenScopeRule("model:write"),
 	"GET /api/models/sync_upstream/preview": accessTokenScopeRule("model:read"),
 	"POST /api/models/sync_upstream":        accessTokenScopeRule("model:write"),
+	"POST /api/models/enrich_missing":       accessTokenScopeRule("model:write"),
 	"POST /api/models/delete":               accessTokenScopeRule("model:write"),
 	"GET /api/models/missing":               accessTokenScopeRule("model:read"),
 	"GET /api/models/square_usage":          accessTokenScopeRule("log:read"),

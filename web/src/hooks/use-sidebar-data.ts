@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   Activity,
   Box,
+  Brain,
   ClipboardList,
   CreditCard,
   FileText,
@@ -143,6 +144,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Channel Health'),
             url: '/channel-health',
             icon: HeartPulse,
+          },
+          {
+            title: t('Model IQ Test'),
+            url: '/model-iq',
+            icon: Brain,
           },
           {
             title: t('Models'),

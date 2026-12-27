@@ -54,42 +54,78 @@ const (
 	MaxTextTestTimeoutSeconds  = 300
 	MinTextTestTimeoutSeconds  = 5
 	MaxTextTestModels          = 50
+	MaxTextTestGroups          = 100
 	MaxTextTestChannels        = 100
+	MaxTextTestCases           = 20
+	MaxTextTestSuites          = 30
+	MaxTextTestSuiteNameRunes  = 80
+	MaxTextTestSuiteDescRunes  = 300
+	MaxTextTestCaseTitleRunes  = 120
+	DefaultTextTestCaseWeight  = 10
+	MaxTextTestCaseWeight      = 100
 	MinTimezoneOffsetMinutes   = -12 * 60
 	MaxTimezoneOffsetMinutes   = 14 * 60
 	dailyTriggerGraceSeconds   = 5 * 60
 )
 
+// ChannelHealthTextTestCase defines one question in a multi-question IQ
+// evaluation suite.
+type ChannelHealthTextTestCase struct {
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	Category       string `json:"category"`
+	Difficulty     string `json:"difficulty"`
+	Weight         int    `json:"weight"`
+	Prompt         string `json:"prompt"`
+	SystemPrompt   string `json:"system_prompt,omitempty"`
+	ExpectedAnswer string `json:"expected_answer,omitempty"`
+	MatchMode      string `json:"match_mode"`
+	Enabled        bool   `json:"enabled"`
+}
+
+// ChannelHealthTextTestSuite defines a reusable named IQ question bank.
+type ChannelHealthTextTestSuite struct {
+	ID          string                      `json:"id"`
+	Name        string                      `json:"name"`
+	Description string                      `json:"description,omitempty"`
+	Cases       []ChannelHealthTextTestCase `json:"cases"`
+	UpdatedAt   int64                       `json:"updated_at,omitempty"`
+}
+
 // ChannelHealthTextTestSetting configures scheduled model intelligence and text
-// tests managed from the Channel Health console, including reasoning effort,
-// thinking token budget, sampling controls, endpoint/stream overrides, and
-// optional expected-answer verification.
+// tests managed from the Model IQ / Channel Health console, including reasoning
+// effort, thinking token budget, sampling controls, endpoint/stream overrides,
+// custom multi-question IQ suites, and optional expected-answer verification.
 type ChannelHealthTextTestSetting struct {
-	Enabled         bool     `json:"enabled"`
-	Prompt          string   `json:"prompt"`
-	SystemPrompt    string   `json:"system_prompt"`
-	MaxTokens       int      `json:"max_tokens"`
-	ReasoningEffort string   `json:"reasoning_effort"`
-	ThinkingBudget  *int     `json:"thinking_budget"`
-	Temperature     *float64 `json:"temperature"`
-	TopP            *float64 `json:"top_p"`
-	StreamMode      string   `json:"stream_mode"`
-	EndpointType    string   `json:"endpoint_type"`
-	ExpectedAnswer  string   `json:"expected_answer"`
-	MatchMode       string   `json:"match_mode"`
-	FailOnMismatch  bool     `json:"fail_on_mismatch"`
-	Models          []string `json:"models"`
-	ChannelIDs      []int    `json:"channel_ids"`
-	ScheduleMode    string   `json:"schedule_mode"`
-	IntervalMinutes int      `json:"interval_minutes"`
-	DailyTime       string   `json:"daily_time"`
-	RunAt           int64    `json:"run_at"`
-	TimezoneOffset  int      `json:"timezone_offset"`
-	Concurrency     int      `json:"concurrency"`
-	TimeoutSeconds  int      `json:"timeout_seconds"`
-	RecordToHealth  bool     `json:"record_to_health"`
-	LastTriggeredAt int64    `json:"last_triggered_at"`
-	OnceCompletedAt int64    `json:"once_completed_at"`
+	Enabled         bool                         `json:"enabled"`
+	Prompt          string                       `json:"prompt"`
+	SystemPrompt    string                       `json:"system_prompt"`
+	MaxTokens       int                          `json:"max_tokens"`
+	ReasoningEffort string                       `json:"reasoning_effort"`
+	ThinkingBudget  *int                         `json:"thinking_budget"`
+	Temperature     *float64                     `json:"temperature"`
+	TopP            *float64                     `json:"top_p"`
+	StreamMode      string                       `json:"stream_mode"`
+	EndpointType    string                       `json:"endpoint_type"`
+	ExpectedAnswer  string                       `json:"expected_answer"`
+	MatchMode       string                       `json:"match_mode"`
+	FailOnMismatch  bool                         `json:"fail_on_mismatch"`
+	ActiveSuiteID   string                       `json:"active_suite_id"`
+	Suites          []ChannelHealthTextTestSuite `json:"suites"`
+	Cases           []ChannelHealthTextTestCase  `json:"cases"`
+	Models          []string                     `json:"models"`
+	Groups          []string                     `json:"groups"`
+	ChannelIDs      []int                        `json:"channel_ids"`
+	ScheduleMode    string                       `json:"schedule_mode"`
+	IntervalMinutes int                          `json:"interval_minutes"`
+	DailyTime       string                       `json:"daily_time"`
+	RunAt           int64                        `json:"run_at"`
+	TimezoneOffset  int                          `json:"timezone_offset"`
+	Concurrency     int                          `json:"concurrency"`
+	TimeoutSeconds  int                          `json:"timeout_seconds"`
+	RecordToHealth  bool                         `json:"record_to_health"`
+	LastTriggeredAt int64                        `json:"last_triggered_at"`
+	OnceCompletedAt int64                        `json:"once_completed_at"`
 }
 
 var (
@@ -114,7 +150,11 @@ func DefaultChannelHealthTextTestSetting() ChannelHealthTextTestSetting {
 		ExpectedAnswer:  "",
 		MatchMode:       TextTestMatchContains,
 		FailOnMismatch:  true,
+		ActiveSuiteID:   "",
+		Suites:          []ChannelHealthTextTestSuite{},
+		Cases:           []ChannelHealthTextTestCase{},
 		Models:          []string{},
+		Groups:          []string{},
 		ChannelIDs:      []int{},
 		ScheduleMode:    TextTestScheduleInterval,
 		IntervalMinutes: DefaultTextTestInterval,
@@ -136,9 +176,30 @@ func init() {
 }
 
 func cloneTextTestSetting(cfg ChannelHealthTextTestSetting) ChannelHealthTextTestSetting {
+	if len(cfg.Suites) == 0 {
+		cfg.Suites = []ChannelHealthTextTestSuite{}
+	} else {
+		clonedSuites := make([]ChannelHealthTextTestSuite, len(cfg.Suites))
+		for i, s := range cfg.Suites {
+			s.Cases = slices.Clone(s.Cases)
+			if s.Cases == nil {
+				s.Cases = []ChannelHealthTextTestCase{}
+			}
+			clonedSuites[i] = s
+		}
+		cfg.Suites = clonedSuites
+	}
+	cfg.Cases = slices.Clone(cfg.Cases)
+	if cfg.Cases == nil {
+		cfg.Cases = []ChannelHealthTextTestCase{}
+	}
 	cfg.Models = slices.Clone(cfg.Models)
 	if cfg.Models == nil {
 		cfg.Models = []string{}
+	}
+	cfg.Groups = slices.Clone(cfg.Groups)
+	if cfg.Groups == nil {
+		cfg.Groups = []string{}
 	}
 	cfg.ChannelIDs = slices.Clone(cfg.ChannelIDs)
 	if cfg.ChannelIDs == nil {
@@ -316,6 +377,28 @@ func NormalizeChannelHealthTextTestSetting(cfg ChannelHealthTextTestSetting) Cha
 	}
 	cfg.Models = models
 
+	cfg.Cases = normalizeTextTestCases(cfg.Cases)
+	cfg.ActiveSuiteID = strings.TrimSpace(cfg.ActiveSuiteID)
+	cfg.Suites = normalizeTextTestSuites(cfg.Suites)
+
+	seenGroups := make(map[string]struct{}, len(cfg.Groups))
+	groups := make([]string, 0, len(cfg.Groups))
+	for _, raw := range cfg.Groups {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if _, dup := seenGroups[name]; dup {
+			continue
+		}
+		seenGroups[name] = struct{}{}
+		groups = append(groups, name)
+		if len(groups) >= MaxTextTestGroups {
+			break
+		}
+	}
+	cfg.Groups = groups
+
 	seenChannels := make(map[int]struct{}, len(cfg.ChannelIDs))
 	channelIDs := make([]int, 0, len(cfg.ChannelIDs))
 	for _, id := range cfg.ChannelIDs {
@@ -424,8 +507,31 @@ func ValidateChannelHealthTextTestSetting(cfg ChannelHealthTextTestSetting) erro
 			return fmt.Errorf("invalid expected answer regex: %w", err)
 		}
 	}
+	if err := validateTextTestCases(cfg.Cases, "case"); err != nil {
+		return err
+	}
+	if len(cfg.Suites) > MaxTextTestSuites {
+		return fmt.Errorf("question banks must not exceed %d", MaxTextTestSuites)
+	}
+	for i, suite := range cfg.Suites {
+		if strings.TrimSpace(suite.Name) == "" {
+			return fmt.Errorf("question bank %d name is required", i+1)
+		}
+		if len([]rune(strings.TrimSpace(suite.Name))) > MaxTextTestSuiteNameRunes {
+			return fmt.Errorf("question bank %d name must not exceed %d characters", i+1, MaxTextTestSuiteNameRunes)
+		}
+		if len([]rune(strings.TrimSpace(suite.Description))) > MaxTextTestSuiteDescRunes {
+			return fmt.Errorf("question bank %d description must not exceed %d characters", i+1, MaxTextTestSuiteDescRunes)
+		}
+		if err := validateTextTestCases(suite.Cases, fmt.Sprintf("suite %d case", i+1)); err != nil {
+			return err
+		}
+	}
 	if len(cfg.Models) > MaxTextTestModels {
 		return fmt.Errorf("selected models must not exceed %d", MaxTextTestModels)
+	}
+	if len(cfg.Groups) > MaxTextTestGroups {
+		return fmt.Errorf("selected groups must not exceed %d", MaxTextTestGroups)
 	}
 	if len(cfg.ChannelIDs) > MaxTextTestChannels {
 		return fmt.Errorf("selected channels must not exceed %d", MaxTextTestChannels)
@@ -461,7 +567,10 @@ func ValidateChannelHealthTextTestSetting(cfg ChannelHealthTextTestSetting) erro
 
 func (cfg ChannelHealthTextTestSetting) ToOptionMap() map[string]string {
 	prefix := ChannelHealthTextTestSettingPrefix + "."
+	suitesJSON, _ := common.Marshal(cfg.Suites)
+	casesJSON, _ := common.Marshal(cfg.Cases)
 	modelsJSON, _ := common.Marshal(cfg.Models)
+	groupsJSON, _ := common.Marshal(cfg.Groups)
 	channelsJSON, _ := common.Marshal(cfg.ChannelIDs)
 	thinkingBudgetVal := "null"
 	if cfg.ThinkingBudget != nil {
@@ -489,7 +598,11 @@ func (cfg ChannelHealthTextTestSetting) ToOptionMap() map[string]string {
 		prefix + "expected_answer":   cfg.ExpectedAnswer,
 		prefix + "match_mode":        cfg.MatchMode,
 		prefix + "fail_on_mismatch":  strconv.FormatBool(cfg.FailOnMismatch),
+		prefix + "active_suite_id":   cfg.ActiveSuiteID,
+		prefix + "suites":            string(suitesJSON),
+		prefix + "cases":             string(casesJSON),
 		prefix + "models":            string(modelsJSON),
+		prefix + "groups":            string(groupsJSON),
 		prefix + "channel_ids":       string(channelsJSON),
 		prefix + "schedule_mode":     cfg.ScheduleMode,
 		prefix + "interval_minutes":  strconv.Itoa(cfg.IntervalMinutes),
@@ -501,6 +614,217 @@ func (cfg ChannelHealthTextTestSetting) ToOptionMap() map[string]string {
 		prefix + "record_to_health":  strconv.FormatBool(cfg.RecordToHealth),
 		prefix + "last_triggered_at": strconv.FormatInt(cfg.LastTriggeredAt, 10),
 		prefix + "once_completed_at": strconv.FormatInt(cfg.OnceCompletedAt, 10),
+	}
+}
+
+func normalizeTextTestCases(rawCases []ChannelHealthTextTestCase) []ChannelHealthTextTestCase {
+	seenCaseIDs := make(map[string]struct{}, len(rawCases))
+	cases := make([]ChannelHealthTextTestCase, 0, len(rawCases))
+	for idx, raw := range rawCases {
+		prompt := strings.TrimSpace(raw.Prompt)
+		if prompt == "" {
+			continue
+		}
+		if runes := []rune(prompt); len(runes) > MaxTextTestPromptRunes {
+			prompt = string(runes[:MaxTextTestPromptRunes])
+		}
+		id := strings.TrimSpace(raw.ID)
+		if id == "" {
+			id = fmt.Sprintf("case_%d", idx+1)
+		}
+		if _, dup := seenCaseIDs[id]; dup {
+			id = fmt.Sprintf("%s_%d", id, idx+1)
+		}
+		seenCaseIDs[id] = struct{}{}
+
+		title := strings.TrimSpace(raw.Title)
+		if title == "" {
+			title = id
+		} else if runes := []rune(title); len(runes) > MaxTextTestCaseTitleRunes {
+			title = string(runes[:MaxTextTestCaseTitleRunes])
+		}
+
+		category := strings.ToLower(strings.TrimSpace(raw.Category))
+		switch category {
+		case "logic", "math", "code", "detail", "instruction", "needle", "custom":
+		default:
+			category = "custom"
+		}
+
+		difficulty := strings.ToLower(strings.TrimSpace(raw.Difficulty))
+		switch difficulty {
+		case "medium", "hard", "extreme":
+		default:
+			difficulty = "hard"
+		}
+
+		weight := raw.Weight
+		if weight < 1 {
+			weight = DefaultTextTestCaseWeight
+		} else if weight > MaxTextTestCaseWeight {
+			weight = MaxTextTestCaseWeight
+		}
+
+		sysPrompt := strings.TrimSpace(raw.SystemPrompt)
+		if runes := []rune(sysPrompt); len(runes) > MaxTextTestSystemRunes {
+			sysPrompt = string(runes[:MaxTextTestSystemRunes])
+		}
+
+		expected := strings.TrimSpace(raw.ExpectedAnswer)
+		if runes := []rune(expected); len(runes) > MaxTextTestExpectedRunes {
+			expected = string(runes[:MaxTextTestExpectedRunes])
+		}
+
+		matchMode := strings.TrimSpace(raw.MatchMode)
+		switch matchMode {
+		case TextTestMatchNone, TextTestMatchContains, TextTestMatchExact, TextTestMatchRegex:
+		default:
+			if expected != "" {
+				matchMode = TextTestMatchContains
+			} else {
+				matchMode = TextTestMatchNone
+			}
+		}
+
+		cases = append(cases, ChannelHealthTextTestCase{
+			ID:             id,
+			Title:          title,
+			Category:       category,
+			Difficulty:     difficulty,
+			Weight:         weight,
+			Prompt:         prompt,
+			SystemPrompt:   sysPrompt,
+			ExpectedAnswer: expected,
+			MatchMode:      matchMode,
+			Enabled:        raw.Enabled,
+		})
+		if len(cases) >= MaxTextTestCases {
+			break
+		}
+	}
+	return cases
+}
+
+func normalizeTextTestSuites(rawSuites []ChannelHealthTextTestSuite) []ChannelHealthTextTestSuite {
+	seenIDs := make(map[string]struct{}, len(rawSuites))
+	suites := make([]ChannelHealthTextTestSuite, 0, len(rawSuites))
+	for idx, raw := range rawSuites {
+		name := strings.TrimSpace(raw.Name)
+		if name == "" {
+			continue
+		}
+		if runes := []rune(name); len(runes) > MaxTextTestSuiteNameRunes {
+			name = string(runes[:MaxTextTestSuiteNameRunes])
+		}
+		id := strings.TrimSpace(raw.ID)
+		if id == "" {
+			id = fmt.Sprintf("suite_%d", idx+1)
+		}
+		if _, dup := seenIDs[id]; dup {
+			id = fmt.Sprintf("%s_%d", id, idx+1)
+		}
+		seenIDs[id] = struct{}{}
+
+		desc := strings.TrimSpace(raw.Description)
+		if runes := []rune(desc); len(runes) > MaxTextTestSuiteDescRunes {
+			desc = string(runes[:MaxTextTestSuiteDescRunes])
+		}
+		updatedAt := max(raw.UpdatedAt, int64(0))
+		suites = append(suites, ChannelHealthTextTestSuite{
+			ID:          id,
+			Name:        name,
+			Description: desc,
+			Cases:       normalizeTextTestCases(raw.Cases),
+			UpdatedAt:   updatedAt,
+		})
+		if len(suites) >= MaxTextTestSuites {
+			break
+		}
+	}
+	return suites
+}
+
+func validateTextTestCases(cases []ChannelHealthTextTestCase, label string) error {
+	if len(cases) > MaxTextTestCases {
+		return fmt.Errorf("test cases must not exceed %d", MaxTextTestCases)
+	}
+	for i, tc := range cases {
+		if len([]rune(strings.TrimSpace(tc.Title))) > MaxTextTestCaseTitleRunes {
+			return fmt.Errorf("%s %d title must not exceed %d characters", label, i+1, MaxTextTestCaseTitleRunes)
+		}
+		if len([]rune(strings.TrimSpace(tc.Prompt))) > MaxTextTestPromptRunes {
+			return fmt.Errorf("%s %d prompt must not exceed %d characters", label, i+1, MaxTextTestPromptRunes)
+		}
+		if len([]rune(strings.TrimSpace(tc.SystemPrompt))) > MaxTextTestSystemRunes {
+			return fmt.Errorf("%s %d system prompt must not exceed %d characters", label, i+1, MaxTextTestSystemRunes)
+		}
+		if len([]rune(strings.TrimSpace(tc.ExpectedAnswer))) > MaxTextTestExpectedRunes {
+			return fmt.Errorf("%s %d expected answer must not exceed %d characters", label, i+1, MaxTextTestExpectedRunes)
+		}
+		if tc.Weight < 0 || tc.Weight > MaxTextTestCaseWeight {
+			return fmt.Errorf("%s %d weight must be between 1 and %d", label, i+1, MaxTextTestCaseWeight)
+		}
+		cm := strings.TrimSpace(tc.MatchMode)
+		switch cm {
+		case "", TextTestMatchNone, TextTestMatchContains, TextTestMatchExact, TextTestMatchRegex:
+		default:
+			return fmt.Errorf("%s %d match mode must be one of none, contains, exact, regex", label, i+1)
+		}
+		if cm == TextTestMatchRegex && strings.TrimSpace(tc.ExpectedAnswer) != "" {
+			if _, err := regexp.Compile(strings.TrimSpace(tc.ExpectedAnswer)); err != nil {
+				return fmt.Errorf("%s %d invalid expected answer regex: %w", label, i+1, err)
+			}
+		}
+	}
+	return nil
+}
+
+// EffectiveTextTestCases returns the active IQ cases to execute for cfg.
+// When ActiveSuiteID matches a custom suite with enabled cases, or when Cases
+// contains enabled items, those are returned; otherwise a single synthetic case
+// is constructed from the legacy top-level Prompt fields.
+func EffectiveTextTestCases(cfg ChannelHealthTextTestSetting) []ChannelHealthTextTestCase {
+	cfg = NormalizeChannelHealthTextTestSetting(cfg)
+	if cfg.ActiveSuiteID != "" {
+		for _, suite := range cfg.Suites {
+			if suite.ID == cfg.ActiveSuiteID {
+				enabled := make([]ChannelHealthTextTestCase, 0, len(suite.Cases))
+				for _, tc := range suite.Cases {
+					if tc.Enabled && strings.TrimSpace(tc.Prompt) != "" {
+						enabled = append(enabled, tc)
+					}
+				}
+				if len(enabled) > 0 {
+					return enabled
+				}
+				break
+			}
+		}
+	}
+	if len(cfg.Cases) > 0 {
+		enabled := make([]ChannelHealthTextTestCase, 0, len(cfg.Cases))
+		for _, tc := range cfg.Cases {
+			if tc.Enabled && strings.TrimSpace(tc.Prompt) != "" {
+				enabled = append(enabled, tc)
+			}
+		}
+		if len(enabled) > 0 {
+			return enabled
+		}
+	}
+	return []ChannelHealthTextTestCase{
+		{
+			ID:             "default",
+			Title:          "Default Prompt",
+			Category:       "custom",
+			Difficulty:     "hard",
+			Weight:         DefaultTextTestCaseWeight,
+			Prompt:         cfg.Prompt,
+			SystemPrompt:   cfg.SystemPrompt,
+			ExpectedAnswer: cfg.ExpectedAnswer,
+			MatchMode:      cfg.MatchMode,
+			Enabled:        true,
+		},
 	}
 }
 

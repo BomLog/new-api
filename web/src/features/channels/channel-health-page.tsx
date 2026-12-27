@@ -16,9 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  CalendarClock,
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { useRouter } from '@tanstack/react-router'
+import {
+  Brain,
+  ExternalLink,
+  Globe,
   HeartPulse,
   RefreshCw,
   ShieldAlert,
@@ -51,7 +59,6 @@ import {
 import { ChannelHealthAutoBanDialog } from './components/channel-health-autoban-dialog'
 import { ChannelHealthDetailPanel } from './components/channel-health-detail-panel'
 import { ChannelHealthSelector } from './components/channel-health-selector'
-import { ChannelHealthTextTestDialog } from './components/channel-health-text-test-dialog'
 import { CHANNEL_HEALTH_WINDOWS } from './lib/channel-health'
 import type { ChannelHealthWindow } from './types'
 
@@ -60,9 +67,15 @@ interface ChannelHealthPageProps {
   initialWindow?: ChannelHealthWindow
 }
 
+const HEALTH_POLL_INTERVAL_MS = 30_000
+const HEALTH_STALE_TIME_MS = 10_000
+const HEALTH_CONFIG_STALE_TIME_MS = 60_000
+const TEXT_TEST_RUNNING_POLL_MS = 5_000
+
 export function ChannelHealthPage(props: ChannelHealthPageProps = {}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const router = useRouter({ warn: false })
   const [windowValue, setWindowValue] = useState<ChannelHealthWindow>(
     props.initialWindow ?? '24h'
   )
@@ -74,7 +87,6 @@ export function ChannelHealthPage(props: ChannelHealthPageProps = {}) {
     string | null
   >(null)
   const [autoBanDialogOpen, setAutoBanDialogOpen] = useState(false)
-  const [textTestDialogOpen, setTextTestDialogOpen] = useState(false)
   const [pendingModelName, setPendingModelName] = useState<string | null>(null)
   const autoRefreshId = useId()
 
@@ -82,7 +94,9 @@ export function ChannelHealthPage(props: ChannelHealthPageProps = {}) {
     queryKey: ['channel-health', 'overview', windowValue],
     queryFn: ({ signal }) =>
       getChannelsHealthSummary(windowValue, undefined, signal),
-    refetchInterval: autoRefresh ? 15_000 : false,
+    staleTime: HEALTH_STALE_TIME_MS,
+    placeholderData: keepPreviousData,
+    refetchInterval: autoRefresh ? HEALTH_POLL_INTERVAL_MS : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     retry: false,
@@ -92,7 +106,9 @@ export function ChannelHealthPage(props: ChannelHealthPageProps = {}) {
   const autoBanQuery = useQuery({
     queryKey: ['channel-health', 'auto-ban'],
     queryFn: ({ signal }) => getChannelHealthAutoBanConfig(signal),
-    refetchInterval: autoRefresh ? 30_000 : false,
+    staleTime: HEALTH_CONFIG_STALE_TIME_MS,
+    refetchInterval:
+      autoRefresh && autoBanDialogOpen ? HEALTH_POLL_INTERVAL_MS : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     retry: false,
@@ -102,7 +118,13 @@ export function ChannelHealthPage(props: ChannelHealthPageProps = {}) {
   const textTestQuery = useQuery({
     queryKey: ['channel-health', 'text-test'],
     queryFn: ({ signal }) => getChannelHealthTextTestConfig(signal),
-    refetchInterval: autoRefresh ? 30_000 : false,
+    staleTime: HEALTH_CONFIG_STALE_TIME_MS,
+    refetchInterval: (query) => {
+      if (query.state.data?.running) {
+        return TEXT_TEST_RUNNING_POLL_MS
+      }
+      return false
+    },
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     retry: false,
@@ -134,7 +156,9 @@ export function ChannelHealthPage(props: ChannelHealthPageProps = {}) {
     queryFn: ({ signal }) =>
       getChannelHealth(selectedChannelId as number, windowValue, signal),
     enabled: selectedChannelId != null,
-    refetchInterval: autoRefresh ? 15_000 : false,
+    staleTime: HEALTH_STALE_TIME_MS,
+    placeholderData: keepPreviousData,
+    refetchInterval: autoRefresh ? HEALTH_POLL_INTERVAL_MS : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     retry: false,
@@ -203,7 +227,7 @@ export function ChannelHealthPage(props: ChannelHealthPageProps = {}) {
   const autoBanConfig = autoBanQuery.data?.config
   const autoBanActive = Boolean(
     autoBanConfig?.model_auto_ban_enabled ||
-      autoBanConfig?.channel_auto_ban_enabled
+    autoBanConfig?.channel_auto_ban_enabled
   )
   const textTestActive = Boolean(textTestQuery.data?.config?.enabled)
   const textTestRunning = Boolean(textTestQuery.data?.running)
@@ -220,196 +244,222 @@ export function ChannelHealthPage(props: ChannelHealthPageProps = {}) {
   return (
     <>
       <SectionPageLayout>
-      <SectionPageLayout.Title>
-        <span className='flex min-w-0 items-center gap-2.5'>
-          <IconBadge tone='primary' size='sm'>
-            <HeartPulse />
-          </IconBadge>
-          <span className='truncate'>{t('Channel Health')}</span>
-        </span>
-      </SectionPageLayout.Title>
+        <SectionPageLayout.Title>
+          <span className='flex shrink-0 items-center gap-2.5 whitespace-nowrap'>
+            <IconBadge tone='primary' size='sm'>
+              <HeartPulse />
+            </IconBadge>
+            <span>{t('Channel Health')}</span>
+          </span>
+        </SectionPageLayout.Title>
 
-      <SectionPageLayout.Actions>
-        <div className='flex flex-wrap items-center gap-2'>
-          <div
-            className='bg-muted/60 inline-flex flex-wrap items-center gap-0.5 rounded-lg p-0.5'
-            role='group'
-            aria-label={t('Time Window')}
-          >
-            {CHANNEL_HEALTH_WINDOWS.map((item) => {
-              const active = windowValue === item.value
-              return (
-                <Button
-                  key={item.value}
-                  type='button'
-                  size='sm'
-                  variant='ghost'
+        <SectionPageLayout.Actions>
+          <div className='flex flex-wrap items-center gap-2'>
+            <div
+              className='bg-muted/60 inline-flex flex-wrap items-center gap-0.5 rounded-lg p-0.5'
+              role='group'
+              aria-label={t('Time Window')}
+            >
+              {CHANNEL_HEALTH_WINDOWS.map((item) => {
+                const active = windowValue === item.value
+                return (
+                  <Button
+                    key={item.value}
+                    type='button'
+                    size='sm'
+                    variant='ghost'
+                    className={cn(
+                      'h-7 rounded-md px-2.5 text-xs',
+                      active
+                        ? 'bg-background text-foreground font-medium shadow-2xs hover:bg-background'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                    onClick={() => {
+                      setWindowValue(item.value)
+                      setSelectedErrorCodeKey(null)
+                    }}
+                  >
+                    {t(item.labelKey)}
+                  </Button>
+                )
+              })}
+            </div>
+
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='h-8 gap-1.5 text-xs'
+              onClick={() => {
+                if (router) {
+                  void router.navigate({
+                    to: '/status',
+                    search: { window: windowValue },
+                  })
+                }
+              }}
+            >
+              <Globe className='size-3.5' />
+              <span>{t('Public Status Page')}</span>
+              <ExternalLink className='size-3 opacity-65' />
+            </Button>
+
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className={cn(
+                'h-8 gap-1.5 text-xs',
+                (textTestActive || textTestRunning) &&
+                  'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+              )}
+              onClick={() => {
+                if (router) {
+                  void router.navigate({ to: '/model-iq' })
+                }
+              }}
+            >
+              <Brain className='size-3.5' />
+              <span>{t('Model IQ Test')}</span>
+              {(textTestActive || textTestRunning) && (
+                <span
                   className={cn(
-                    'h-7 rounded-md px-2.5 text-xs',
-                    active
-                      ? 'bg-background text-foreground font-medium shadow-2xs hover:bg-background'
-                      : 'text-muted-foreground hover:text-foreground'
+                    'size-1.5 rounded-full bg-emerald-500',
+                    textTestRunning && 'animate-pulse'
                   )}
-                  onClick={() => {
-                    setWindowValue(item.value)
+                  aria-hidden='true'
+                />
+              )}
+            </Button>
+
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className={cn(
+                'h-8 gap-1.5 text-xs',
+                autoBanActive &&
+                  'border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300'
+              )}
+              onClick={() => setAutoBanDialogOpen(true)}
+            >
+              {autoBanActive ? (
+                <ShieldCheck className='size-3.5' />
+              ) : (
+                <ShieldAlert className='size-3.5' />
+              )}
+              <span>{t('Auto-Ban')}</span>
+              {autoBanActive && (
+                <span
+                  className='size-1.5 rounded-full bg-amber-500'
+                  aria-hidden='true'
+                />
+              )}
+            </Button>
+
+            <div className='border-border/60 bg-muted/40 flex h-8 items-center gap-2 rounded-lg border px-2.5'>
+              <Switch
+                id={autoRefreshId}
+                checked={autoRefresh}
+                onCheckedChange={setAutoRefresh}
+              />
+              <Label
+                htmlFor={autoRefreshId}
+                className='text-muted-foreground cursor-pointer text-xs whitespace-nowrap'
+              >
+                {t('Auto refresh')}
+              </Label>
+            </div>
+
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='h-8 gap-1.5 text-xs'
+              disabled={isRefreshing}
+              onClick={handleRefresh}
+            >
+              <RefreshCw
+                className={cn('size-3.5', isRefreshing && 'animate-spin')}
+              />
+              {t('Refresh')}
+            </Button>
+          </div>
+        </SectionPageLayout.Actions>
+
+        <SectionPageLayout.Content>
+          {summaryQuery.isLoading && (
+            <LoadingState message={t('Loading health metrics...')} />
+          )}
+
+          {summaryQuery.isError && (
+            <ErrorState
+              title={t('Failed to load channel health')}
+              description={getServerErrorMessage(summaryQuery.error)}
+              onRetry={() => void summaryQuery.refetch()}
+            />
+          )}
+
+          {!summaryQuery.isLoading &&
+            !summaryQuery.isError &&
+            channels.length === 0 && (
+              <EmptyState
+                icon={HeartPulse}
+                title={t('No Channels Found')}
+                description={t(
+                  'Create a channel first to track model success rates, error frequency, and error code statistics.'
+                )}
+              />
+            )}
+
+          {!summaryQuery.isLoading &&
+            !summaryQuery.isError &&
+            channels.length > 0 && (
+              <div className='space-y-4'>
+                <ChannelHealthSelector
+                  channels={channels}
+                  selectedChannelId={selectedChannelId}
+                  windowValue={windowValue}
+                  windowStart={summaryQuery.data?.window_start}
+                  windowEnd={summaryQuery.data?.window_end}
+                  onSelectChannel={(channelId) => {
+                    setManualChannelId(channelId)
                     setSelectedErrorCodeKey(null)
                   }}
-                >
-                  {t(item.labelKey)}
-                </Button>
-              )
-            })}
-          </div>
+                />
 
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            className={cn(
-              'h-8 gap-1.5 text-xs',
-              (textTestActive || textTestRunning) &&
-                'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+                <ChannelHealthDetailPanel
+                  report={detailQuery.data}
+                  selectedChannel={selectedChannel}
+                  windowValue={windowValue}
+                  isLoading={detailQuery.isLoading}
+                  isError={detailQuery.isError}
+                  error={detailQuery.error}
+                  onRetry={() => void detailQuery.refetch()}
+                  selectedErrorCodeKey={selectedErrorCodeKey}
+                  onSelectErrorCodeKey={setSelectedErrorCodeKey}
+                  pendingModelName={pendingModelName}
+                  isChannelStatusUpdating={toggleChannelMutation.isPending}
+                  onToggleModelStatus={(modelName, disabled) => {
+                    if (selectedChannelId == null) return
+                    toggleModelMutation.mutate({
+                      channelId: selectedChannelId,
+                      model: modelName,
+                      disabled,
+                    })
+                  }}
+                  onToggleChannelStatus={(enabled, restoreModels) => {
+                    if (selectedChannelId == null) return
+                    toggleChannelMutation.mutate({
+                      channelId: selectedChannelId,
+                      enabled,
+                      restoreModels,
+                    })
+                  }}
+                />
+              </div>
             )}
-            onClick={() => setTextTestDialogOpen(true)}
-          >
-            <CalendarClock className='size-3.5' />
-            <span>{t('Scheduled Test')}</span>
-            {(textTestActive || textTestRunning) && (
-              <span
-                className={cn(
-                  'size-1.5 rounded-full bg-emerald-500',
-                  textTestRunning && 'animate-pulse'
-                )}
-                aria-hidden='true'
-              />
-            )}
-          </Button>
-
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            className={cn(
-              'h-8 gap-1.5 text-xs',
-              autoBanActive &&
-                'border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300'
-            )}
-            onClick={() => setAutoBanDialogOpen(true)}
-          >
-            {autoBanActive ? (
-              <ShieldCheck className='size-3.5' />
-            ) : (
-              <ShieldAlert className='size-3.5' />
-            )}
-            <span>{t('Auto-Ban')}</span>
-            {autoBanActive && (
-              <span
-                className='size-1.5 rounded-full bg-amber-500'
-                aria-hidden='true'
-              />
-            )}
-          </Button>
-
-          <div className='border-border/60 bg-muted/40 flex h-8 items-center gap-2 rounded-lg border px-2.5'>
-            <Switch
-              id={autoRefreshId}
-              checked={autoRefresh}
-              onCheckedChange={setAutoRefresh}
-            />
-            <Label
-              htmlFor={autoRefreshId}
-              className='text-muted-foreground cursor-pointer text-xs whitespace-nowrap'
-            >
-              {t('Auto refresh')}
-            </Label>
-          </div>
-
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            className='h-8 gap-1.5 text-xs'
-            disabled={isRefreshing}
-            onClick={handleRefresh}
-          >
-            <RefreshCw
-              className={cn('size-3.5', isRefreshing && 'animate-spin')}
-            />
-            {t('Refresh')}
-          </Button>
-        </div>
-      </SectionPageLayout.Actions>
-
-      <SectionPageLayout.Content>
-        {summaryQuery.isLoading && (
-          <LoadingState message={t('Loading health metrics...')} />
-        )}
-
-        {summaryQuery.isError && (
-          <ErrorState
-            title={t('Failed to load channel health')}
-            description={getServerErrorMessage(summaryQuery.error)}
-            onRetry={() => void summaryQuery.refetch()}
-          />
-        )}
-
-        {!summaryQuery.isLoading &&
-          !summaryQuery.isError &&
-          channels.length === 0 && (
-            <EmptyState
-              icon={HeartPulse}
-              title={t('No Channels Found')}
-              description={t(
-                'Create a channel first to track model success rates, error frequency, and error code statistics.'
-              )}
-            />
-          )}
-
-        {!summaryQuery.isLoading &&
-          !summaryQuery.isError &&
-          channels.length > 0 && (
-            <div className='space-y-4'>
-              <ChannelHealthSelector
-                channels={channels}
-                selectedChannelId={selectedChannelId}
-                onSelectChannel={(channelId) => {
-                  setManualChannelId(channelId)
-                  setSelectedErrorCodeKey(null)
-                }}
-              />
-
-              <ChannelHealthDetailPanel
-                report={detailQuery.data}
-                selectedChannel={selectedChannel}
-                windowValue={windowValue}
-                isLoading={detailQuery.isLoading}
-                isError={detailQuery.isError}
-                error={detailQuery.error}
-                onRetry={() => void detailQuery.refetch()}
-                selectedErrorCodeKey={selectedErrorCodeKey}
-                onSelectErrorCodeKey={setSelectedErrorCodeKey}
-                pendingModelName={pendingModelName}
-                isChannelStatusUpdating={toggleChannelMutation.isPending}
-                onToggleModelStatus={(modelName, disabled) => {
-                  if (selectedChannelId == null) return
-                  toggleModelMutation.mutate({
-                    channelId: selectedChannelId,
-                    model: modelName,
-                    disabled,
-                  })
-                }}
-                onToggleChannelStatus={(enabled, restoreModels) => {
-                  if (selectedChannelId == null) return
-                  toggleChannelMutation.mutate({
-                    channelId: selectedChannelId,
-                    enabled,
-                    restoreModels,
-                  })
-                }}
-              />
-            </div>
-          )}
-      </SectionPageLayout.Content>
+        </SectionPageLayout.Content>
       </SectionPageLayout>
 
       <ChannelHealthAutoBanDialog
@@ -417,13 +467,6 @@ export function ChannelHealthPage(props: ChannelHealthPageProps = {}) {
         onOpenChange={setAutoBanDialogOpen}
         config={autoBanConfig}
         events={autoBanQuery.data?.events ?? []}
-        onUpdated={invalidateAllHealthQueries}
-      />
-
-      <ChannelHealthTextTestDialog
-        open={textTestDialogOpen}
-        onOpenChange={setTextTestDialogOpen}
-        payload={textTestQuery.data}
         onUpdated={invalidateAllHealthQueries}
       />
     </>

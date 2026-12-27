@@ -840,4 +840,38 @@ describe('model cards', () => {
     expect(spans[0]).toHaveClass('bg-amber-500')
     vi.useRealTimers()
   })
+
+  it('deduplicates synonymous capability badges and prioritizes high-signal capabilities', () => {
+    render(
+      <ModelCard
+        model={pricingModel({
+          model_name: 'gemini-2.5-pro',
+          context_length: 1_048_576,
+          capabilities: [
+            'streaming',
+            'system_prompt',
+            'reasoning',
+            'vision',
+            'function_calling',
+            'tools',
+            'web_search',
+            'structured_output',
+            'json_mode',
+            'caching',
+          ],
+        })}
+        onClick={vi.fn()}
+      />
+    )
+
+    const specGroup = screen.getByRole('group', {
+      name: 'Specifications & capabilities',
+    })
+    expect(within(specGroup).getByText('Reasoning')).toBeVisible()
+    expect(within(specGroup).getByText('Vision')).toBeVisible()
+    expect(within(specGroup).getByText('Function calling')).toBeVisible()
+    expect(within(specGroup).getByText('Web search')).toBeVisible()
+    expect(within(specGroup).queryByText('Tools')).not.toBeInTheDocument()
+    expect(within(specGroup).getByText('+2')).toBeVisible()
+  })
 })

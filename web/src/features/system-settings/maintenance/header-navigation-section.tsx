@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useMemo, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
@@ -61,6 +61,7 @@ const headerNavSchema = z.object({
   pricingRequireAuth: z.boolean(),
   rankingsEnabled: z.boolean(),
   rankingsRequireAuth: z.boolean(),
+  status: z.boolean(),
   docs: z.boolean(),
   about: z.boolean(),
 })
@@ -95,6 +96,10 @@ const toFormValues = (config: HeaderNavModulesConfig): HeaderNavFormValues => ({
     config.rankings?.requireAuth === undefined
       ? HEADER_NAV_DEFAULT.rankings.requireAuth
       : Boolean(config.rankings.requireAuth),
+  status:
+    config.status === undefined
+      ? HEADER_NAV_DEFAULT.status
+      : Boolean(config.status),
   docs:
     config.docs === undefined ? HEADER_NAV_DEFAULT.docs : Boolean(config.docs),
   about:
@@ -110,19 +115,35 @@ export function HeaderNavigationSection({
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
   const formDefaults = useMemo(() => toFormValues(config), [config])
-  const [customButtons, setCustomButtons] = useState<CustomNavButton[]>(
-    config.customButtons ?? []
-  )
+  const [customButtonsState, setCustomButtonsState] = useState<{
+    source: string
+    buttons: CustomNavButton[]
+  } | null>(null)
+  const customButtons =
+    customButtonsState?.source === initialSerialized
+      ? customButtonsState.buttons
+      : (config.customButtons ?? [])
+  const setCustomButtons = (next: CustomNavButton[]) => {
+    setCustomButtonsState({ source: initialSerialized, buttons: next })
+  }
 
   const form = useForm<HeaderNavFormValues>({
     resolver: zodResolver(headerNavSchema),
     defaultValues: formDefaults,
   })
+  const pricingEnabled = useWatch({
+    control: form.control,
+    name: 'pricingEnabled',
+  })
+  const rankingsEnabled = useWatch({
+    control: form.control,
+    name: 'rankingsEnabled',
+  })
+  const moduleEnabledState = { pricingEnabled, rankingsEnabled }
 
   useEffect(() => {
     form.reset(formDefaults)
-    setCustomButtons(config.customButtons ?? [])
-  }, [formDefaults, form, config.customButtons])
+  }, [formDefaults, form])
 
   const onSubmit = async (values: HeaderNavFormValues) => {
     const validation = validateCustomButtonsDraft(customButtons)
@@ -141,6 +162,7 @@ export function HeaderNavigationSection({
       ...config,
       home: values.home,
       console: values.console,
+      status: values.status,
       docs: values.docs,
       about: values.about,
       pricing: {
@@ -186,6 +208,11 @@ export function HeaderNavigationSection({
       key: 'console',
       title: t('Console'),
       description: t('User dashboard and quota controls.'),
+    },
+    {
+      key: 'status',
+      title: t('Status'),
+      description: t('Public service status page showing group availability.'),
     },
     {
       key: 'docs',
@@ -307,7 +334,9 @@ export function HeaderNavigationSection({
                           <Switch
                             checked={field.value}
                             onCheckedChange={field.onChange}
-                            disabled={!form.watch(module.requireAuthDependsOn)}
+                            disabled={
+                              !moduleEnabledState[module.requireAuthDependsOn]
+                            }
                           />
                         </FormControl>
                         <FormMessage />

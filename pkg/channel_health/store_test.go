@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,6 +185,8 @@ func TestStoreChannelHealthAggregationAndFiltering(t *testing.T) {
 	assert.Equal(t, int64(3), summaries[7].TopErrorCount)
 	assert.Equal(t, 1, summaries[7].UnhealthyModels)
 	assert.Equal(t, 1, summaries[7].DegradedModels)
+	assert.Greater(t, summaries[7].AvgLatencyMs, int64(0))
+	assert.Len(t, summaries[7].Timeline, ResolveWindow(Window1h).TimelineBuckets)
 	assert.Equal(t, StatusIdle, summaries[99].Status)
 }
 
@@ -329,4 +333,180 @@ func TestStoreTodayWindowRespectsTimezoneAndMidnightBoundary(t *testing.T) {
 	assert.Equal(t, midnight.Unix(), startTs)
 	assert.Equal(t, midnight.Unix(), endTs)
 	assert.Equal(t, int64(60), windowSec)
+}
+
+func TestStoreHistoricalBackfillBatchesManyChannelsAndCachesImmutably(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.Channel{}))
+
+	var queryCount int
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test_count_queries", func(_ *gorm.DB) {
+		queryCount++
+	}))
+
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLogDB
+		common.SetDatabaseTypes(oldMainType, oldLogType)
+	})
+
+	processStart := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	now := processStart
+	store := NewStore(func() time.Time { return now })
+	now = processStart.Add(10 * time.Minute)
+
+	// Seed 80 channels (> old 64-entry cache cliff) across last 24h plus 3-day-old 7d delta logs.
+	const totalChannels = 80
+	channelIDs := make([]int, 0, totalChannels)
+	logs := make([]model.Log, 0, totalChannels*3)
+	for chID := 1; chID <= totalChannels; chID++ {
+		channelIDs = append(channelIDs, chID)
+		logs = append(logs,
+			model.Log{
+				UserId:    1,
+				ChannelId: chID,
+				Type:      model.LogTypeConsume,
+				ModelName: "gpt-4o",
+				UseTime:   2,
+				CreatedAt: processStart.Add(-30 * time.Minute).Unix(),
+				RequestId: "ok-recent",
+			},
+			model.Log{
+				UserId:    1,
+				ChannelId: chID,
+				Type:      model.LogTypeConsume,
+				ModelName: "gpt-4o",
+				UseTime:   4,
+				CreatedAt: processStart.Add(-12 * time.Hour).Unix(),
+				RequestId: "ok-12h",
+			},
+			model.Log{
+				UserId:    1,
+				ChannelId: chID,
+				Type:      model.LogTypeError,
+				ModelName: "gpt-4o",
+				Content:   "status_code=503 upstream overloaded",
+				Other:     `{"status_code":503,"error_code":"overloaded_error","error_type":"server_error"}`,
+				CreatedAt: processStart.Add(-20 * time.Minute).Unix(),
+				RequestId: "err-recent",
+			},
+			model.Log{
+				UserId:    1,
+				ChannelId: chID,
+				Type:      model.LogTypeConsume,
+				ModelName: "gpt-4o",
+				UseTime:   3,
+				CreatedAt: processStart.Add(-72 * time.Hour).Unix(),
+				RequestId: "ok-3d",
+			},
+		)
+	}
+	require.NoError(t, db.CreateInBatches(&logs, 100).Error)
+
+	// 1. Cold-start 24h summary across 80 channels must execute only a tiny fixed batch of queries, NOT 80+ N+1 queries.
+	queryCount = 0
+	summaries24h := store.QueryChannelsSummary(context.Background(), channelIDs, Window24h, common.RoleRootUser)
+	coldQueries24h := queryCount
+	assert.LessOrEqual(t, coldQueries24h, 4, "24h batch backfill across 80 channels should use <= 4 SQL queries")
+	require.Len(t, summaries24h, totalChannels)
+	for _, chID := range channelIDs {
+		assert.Equal(t, int64(3), summaries24h[chID].TotalRequests)
+		assert.Equal(t, int64(2), summaries24h[chID].SuccessCount)
+		assert.Equal(t, int64(1), summaries24h[chID].ErrorCount)
+		assert.Equal(t, "overloaded_error", summaries24h[chID].TopErrorCode)
+	}
+
+	// 2. Repeated polls, time advance within covered range, channel detail, and narrower windows must perform ZERO SQL queries!
+	queryCount = 0
+	now = now.Add(2 * time.Minute)
+	_ = store.QueryChannelsSummary(context.Background(), channelIDs, Window24h, common.RoleRootUser)
+	_ = store.QueryChannelsSummary(context.Background(), channelIDs, Window6h, common.RoleRootUser)
+	_ = store.QueryChannelsSummary(context.Background(), channelIDs, Window1h, common.RoleRootUser)
+	detail := store.QueryChannelHealth(context.Background(), &model.Channel{
+		Id:     80,
+		Name:   "ch-80",
+		Status: common.ChannelStatusEnabled,
+		Models: "gpt-4o",
+	}, Window24h, common.RoleRootUser)
+	assert.Equal(t, 0, queryCount, "subsequent polls and detail views within covered range must not hit LOG_DB")
+	assert.True(t, detail.HasHistoricalBackfill)
+	assert.Equal(t, int64(3), detail.TotalRequests)
+	assert.Equal(t, int64(3000), detail.AvgLatencyMs) // (2s + 4s) / 2 = 3000ms
+
+	// 3. Expanding to 7d fetches ONLY the [7d..24h] delta without double-counting the already-loaded 24h slice.
+	queryCount = 0
+	summaries7d := store.QueryChannelsSummary(context.Background(), channelIDs, Window7d, common.RoleRootUser)
+	assert.LessOrEqual(t, queryCount, 3, "7d delta backfill should only scan the uncovered older slice")
+	assert.Equal(t, int64(4), summaries7d[1].TotalRequests)
+	assert.Equal(t, int64(3), summaries7d[1].SuccessCount)
+	assert.Equal(t, int64(1), summaries7d[1].ErrorCount)
+
+	// 4. Subsequent 7d query hits memory with ZERO SQL queries.
+	queryCount = 0
+	summaries7dCached := store.QueryChannelsSummary(context.Background(), channelIDs, Window7d, common.RoleRootUser)
+	assert.Equal(t, 0, queryCount)
+	assert.Equal(t, int64(4), summaries7dCached[80].TotalRequests)
+}
+
+func TestStoreHistoricalBackfillSingleflightDeduplicatesConcurrentCallers(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.Channel{}))
+
+	var queryCount atomic.Int64
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test_count_concurrent_queries", func(_ *gorm.DB) {
+		queryCount.Add(1)
+	}))
+
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLogDB
+		common.SetDatabaseTypes(oldMainType, oldLogType)
+	})
+
+	processStart := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	now := processStart
+	store := NewStore(func() time.Time { return now })
+	now = processStart.Add(5 * time.Minute)
+
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    1,
+		ChannelId: 5,
+		Type:      model.LogTypeConsume,
+		ModelName: "claude-sonnet-4-5",
+		UseTime:   2,
+		CreatedAt: processStart.Add(-15 * time.Minute).Unix(),
+		RequestId: "sf-ok-1",
+	}).Error)
+
+	var wg sync.WaitGroup
+	const workers = 12
+	results := make([]int64, workers)
+	for i := range workers {
+		wg.Go(func() {
+			s := store.QueryChannelsSummary(context.Background(), []int{5}, Window1h, common.RoleAdminUser)
+			results[i] = s[5].TotalRequests
+		})
+	}
+	wg.Wait()
+
+	for i := range workers {
+		assert.Equal(t, int64(1), results[i])
+	}
+	assert.LessOrEqual(t, queryCount.Load(), int64(3), "12 concurrent cold-start callers must share a single backfill pass")
 }

@@ -532,16 +532,34 @@ type enrichMissingResponse struct {
 	Items           []enrichPreviewItem    `json:"items"`
 }
 
+const (
+	maxEnrichMissingBodyBytes = int64(1 << 20)
+	maxEnrichModelNames       = 500
+)
+
 // EnrichMissingModelsMeta smartly enriches missing channel models and sparse
 // existing model metadata using multi-source aggregation + fuzzy matching +
 // local inference, preserving hand-edited fields when only_fill_empty is true.
 func EnrichMissingModelsMeta(c *gin.Context) {
 	var req enrichMissingRequest
 	if c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxEnrichMissingBodyBytes)
 		if err := common.DecodeJson(c.Request.Body, &req); err != nil && !errors.Is(err, io.EOF) {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				common.ApiErrorStatus(c, http.StatusRequestEntityTooLarge, common.NewMessage("Request body too large"))
+				return
+			}
 			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid request payload"})
 			return
 		}
+	}
+	if len(req.ModelNames) > maxEnrichModelNames {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(
+			"Too many models requested (max {{max}})",
+			map[string]any{"max": maxEnrichModelNames},
+		))
+		return
 	}
 	onlyFillEmpty := true
 	if req.OnlyFillEmpty != nil {

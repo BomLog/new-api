@@ -196,11 +196,22 @@ func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) 
 	}
 }
 
+const (
+	publicStatusRateLimitNum      = 60
+	publicStatusRateLimitDuration = 60
+)
+
 func GlobalAPIRateLimit() func(c *gin.Context) {
 	if common.GlobalApiRateLimitEnable {
 		return rateLimitFactory(common.GlobalApiRateLimitNum, common.GlobalApiRateLimitDuration, "GA")
 	}
 	return defNext
+}
+
+// PublicStatusRateLimit bounds scraping against public status endpoints even
+// when the global API rate limiter is disabled.
+func PublicStatusRateLimit() func(c *gin.Context) {
+	return rateLimitFactory(publicStatusRateLimitNum, publicStatusRateLimitDuration, "PS")
 }
 
 func CriticalRateLimit() func(c *gin.Context) {

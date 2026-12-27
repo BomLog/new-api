@@ -17,13 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { DirectionProvider } from '@/context/direction-provider'
+import { PublicStatusPage } from '@/features/status/status-page'
 import { api } from '@/lib/api'
 
 import { ChannelHealthPage } from '../../channel-health-page'
+import { ModelIqPage } from '../../model-iq-page'
 import type {
   ChannelHealthAutoBanPayload,
   ChannelHealthReport,
@@ -48,6 +57,7 @@ function buildTextTestPayload(): ChannelHealthTextTestPayload {
       match_mode: 'contains',
       fail_on_mismatch: true,
       models: [],
+      groups: [],
       channel_ids: [],
       schedule_mode: 'interval',
       interval_minutes: 60,
@@ -62,19 +72,20 @@ function buildTextTestPayload(): ChannelHealthTextTestPayload {
     next_run_at: 0,
     runs: [],
     available_models: ['gemini-2.5-pro', 'gpt-4o', 'gpt-4o-mini'],
+    available_groups: ['default', 'gemini-backup', 'vip'],
     channels: [
       {
         id: 3,
-        name: 'Gemini Backup',
         type: 24,
         status: 1,
+        groups: ['gemini-backup'],
         models: ['gemini-2.5-pro'],
       },
       {
         id: 1,
-        name: 'Primary OpenAI',
         type: 1,
         status: 1,
+        groups: ['default', 'vip'],
         test_model: 'gpt-4o-mini',
         models: ['gpt-4o', 'gpt-4o-mini'],
       },
@@ -112,6 +123,7 @@ function buildSummaryPayload(
       channel_name: 'Gemini Backup',
       channel_type: 24,
       channel_status: 1,
+      groups: ['gemini-backup'],
       auto_ban: true,
       disabled_models_count: 0,
       total_models: 2,
@@ -123,6 +135,7 @@ function buildSummaryPayload(
       error_rate: 0.5,
       errors_per_hour: 0.63,
       errors_per_minute: 0.01,
+      avg_latency_ms: 1850,
       active_models: 2,
       unhealthy_models: 2,
       degraded_models: 0,
@@ -130,12 +143,29 @@ function buildSummaryPayload(
       top_status_code: 429,
       top_error_count: 10,
       last_error_at: 1_766_686_200,
+      timeline: [
+        {
+          ts: 1_766_600_000,
+          total_requests: 15,
+          success_count: 10,
+          error_count: 5,
+          success_rate: 10 / 15,
+        },
+        {
+          ts: 1_766_643_200,
+          total_requests: 15,
+          success_count: 5,
+          error_count: 10,
+          success_rate: 5 / 15,
+        },
+      ],
     },
     {
       channel_id: 1,
       channel_name: 'Primary OpenAI',
       channel_type: 1,
       channel_status: 1,
+      groups: ['default', 'vip'],
       auto_ban: true,
       disabled_models_count: 0,
       total_models: 3,
@@ -147,6 +177,7 @@ function buildSummaryPayload(
       error_rate: 0.125,
       errors_per_hour: 0.63,
       errors_per_minute: 0.01,
+      avg_latency_ms: 420,
       active_models: 2,
       unhealthy_models: 1,
       degraded_models: 1,
@@ -154,10 +185,30 @@ function buildSummaryPayload(
       top_status_code: 429,
       top_error_count: 10,
       last_error_at: 1_766_686_200,
+      timeline: [
+        {
+          ts: 1_766_600_000,
+          total_requests: 60,
+          success_count: 55,
+          error_count: 5,
+          success_rate: 55 / 60,
+        },
+        {
+          ts: 1_766_643_200,
+          total_requests: 60,
+          success_count: 50,
+          error_count: 10,
+          success_rate: 50 / 60,
+        },
+      ],
     },
   ]
   return {
     window,
+    window_start: 1_766_600_000,
+    window_end: 1_766_686_400,
+    window_seconds: 86400,
+    bucket_seconds: 3600,
     channels,
     items: Object.fromEntries(channels.map((c) => [String(c.channel_id), c])),
   }
@@ -565,70 +616,91 @@ describe('ChannelHealthPage', () => {
     )
   })
 
-  test('supports configuring scheduled text test (prompt, schedule mode, save, and immediate run)', async () => {
+  test('renders standalone Model IQ Studio with complex suites, custom case editor, leaderboard, and thinking traces', async () => {
     const initialTextTest = buildTextTestPayload()
     vi.spyOn(api, 'get').mockImplementation(async (url) => {
-      if (url === '/api/channel/health/summary') {
-        return { data: { success: true, data: buildSummaryPayload('24h') } }
-      }
-      if (url === '/api/channel/health/auto-ban') {
-        return { data: { success: true, data: buildAutoBanPayload() } }
-      }
       if (url === '/api/channel/health/text-test') {
         return { data: { success: true, data: initialTextTest } }
       }
-      if (url === '/api/channel/3/health') {
-        return { data: { success: true, data: buildReport(3) } }
-      }
       throw new Error(`Unexpected GET ${url}`)
     })
-    const putSpy = vi.spyOn(api, 'put').mockImplementation(async (url, body) => {
-      if (url === '/api/channel/health/text-test') {
-        return {
-          data: {
-            success: true,
+    const putSpy = vi
+      .spyOn(api, 'put')
+      .mockImplementation(async (url, body) => {
+        if (url === '/api/channel/health/text-test') {
+          return {
             data: {
-              ...initialTextTest,
-              config: body,
+              success: true,
+              data: {
+                ...initialTextTest,
+                config: body,
+              },
             },
-          },
+          }
         }
-      }
-      throw new Error(`Unexpected PUT ${url}`)
-    })
+        throw new Error(`Unexpected PUT ${url}`)
+      })
     const postSpy = vi.spyOn(api, 'post').mockImplementation(async (url) => {
       if (url === '/api/channel/health/text-test/run') {
         const run = {
-          id: 'tt_1',
+          id: 'tt_iq_1',
           trigger: 'manual',
-          prompt:
-            'Which number is larger: 9.11 or 9.9? Reply with only the larger number.',
+          prompt: '7^2025 mod 13',
+          case_count: 2,
+          score: 66.7,
+          suspected_degrades: 1,
           reasoning_effort: 'high',
-          expected_answer: '9.9',
-          match_mode: 'contains',
           started_at: 1_766_686_400,
-          finished_at: 1_766_686_401,
-          duration_ms: 210,
+          finished_at: 1_766_686_402,
+          duration_ms: 420,
           total: 2,
-          succeeded: 2,
-          failed: 0,
-          mismatched: 0,
+          succeeded: 1,
+          failed: 1,
+          mismatched: 1,
+          scoreboard: [
+            {
+              channel_id: 1,
+              channel_groups: ['default', 'vip'],
+              channel_type: 1,
+              model_name: 'gpt-4o-mini',
+              total_cases: 2,
+              passed_cases: 1,
+              failed_cases: 1,
+              mismatched_cases: 1,
+              score: 50,
+              earned_weight: 10,
+              total_weight: 20,
+              avg_latency_ms: 210,
+              avg_reasoning_tokens: 45,
+              total_tokens: 130,
+              suspected_degrade: true,
+              category_scores: { math: 0, code: 100 },
+            },
+          ],
           items: [
             {
               channel_id: 1,
               channel_name: 'Primary OpenAI',
+              channel_groups: ['default', 'vip'],
               channel_type: 1,
               model_name: 'gpt-4o-mini',
-              success: true,
-              answer_matched: true,
-              latency_ms: 190,
+              case_id: 'math_modular_power',
+              case_title: 'Fermat Modular Exponentiation',
+              case_category: 'math',
+              case_difficulty: 'extreme',
+              case_weight: 20,
+              expected_answer: '8',
+              success: false,
+              answer_matched: false,
+              latency_ms: 210,
               prompt_tokens: 20,
               completion_tokens: 45,
-              reasoning_tokens: 32,
+              reasoning_tokens: 45,
               reasoning_effort: 'high',
-              reply_preview: '9.9',
-              reasoning_preview: '0.9 is greater than 0.11',
-              status_code: 200,
+              reply_preview: '7',
+              reasoning_preview: '7^12 = 1 mod 13 so guessing 7',
+              status_code: 0,
+              error_code: 'iq_answer_mismatch',
               tested_at: 1_766_686_401,
             },
           ],
@@ -651,49 +723,45 @@ describe('ChannelHealthPage', () => {
 
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <ChannelHealthPage />
+        <ModelIqPage />
       </QueryClientProvider>
     )
 
-    expect(await screen.findByText('gemini-2.5-pro')).toBeVisible()
+    // Defaults to IQ Suite tab with 6-Dim Anti-Downgrade Suite loaded
+    expect(await screen.findByText('Question Bank Library')).toBeVisible()
+    expect(screen.getByText('Knights & Knaves 3-Agent Deduction')).toBeVisible()
 
-    await user.click(screen.getByRole('button', { name: 'Scheduled Test' }))
-    expect(
-      await screen.findByText('Scheduled Model Intelligence Test')
-    ).toBeVisible()
-
-    // Select IQ preset (auto-fills prompt, expected answer & reasoning effort)
-    await user.click(screen.getByRole('button', { name: 'Decimal Compare' }))
-
-    // Switch to Thinking & Params tab and choose High reasoning effort
-    await user.click(screen.getByRole('tab', { name: /Thinking & Params/i }))
-    await user.click(screen.getByRole('button', { name: 'High' }))
-
-    // Switch to Models & Schedule tab and configure Daily Time 08:00
-    await user.click(screen.getByRole('tab', { name: /Models & Schedule/i }))
-    await user.click(screen.getByRole('button', { name: 'Daily Time' }))
-    await user.click(screen.getByRole('button', { name: '08:00' }))
+    // Load 12-question Hardcore Stress Suite and add a custom question
     await user.click(
-      screen.getByRole('switch', { name: 'Enable Scheduled Text Test' })
+      screen.getByRole('button', {
+        name: /Full Hardcore Stress Suite \(12Q\)/i,
+      })
     )
+    expect(screen.getByText('Bitwise XOR & Branching Recursion')).toBeVisible()
 
-    await user.click(screen.getByRole('button', { name: 'Save Schedule' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Add Custom Question' })
+    )
+    expect(screen.getByDisplayValue('Custom IQ Case #13')).toBeVisible()
+
+    // Save Suite & Schedule
+    await user.click(
+      screen.getByRole('button', { name: 'Save Suite & Schedule' })
+    )
     await vi.waitFor(() =>
       expect(putSpy).toHaveBeenCalledWith(
         '/api/channel/health/text-test',
         expect.objectContaining({
-          enabled: true,
-          expected_answer: '9.9',
-          reasoning_effort: 'high',
-          schedule_mode: 'daily',
-          daily_time: '08:00',
+          cases: expect.arrayContaining([
+            expect.objectContaining({ id: 'logic_knights_knaves' }),
+          ]),
         }),
         expect.anything()
       )
     )
 
-    // Trigger immediate test and verify Run History switches to show thinking preview & matched verdict
-    await user.click(screen.getByRole('button', { name: 'Run Test Now' }))
+    // Run evaluation and inspect Leaderboard + Thinking Trace (strictly group badges, NO channel name)
+    await user.click(screen.getByRole('button', { name: 'Run Evaluation Now' }))
     await vi.waitFor(() =>
       expect(postSpy).toHaveBeenCalledWith(
         '/api/channel/health/text-test/run',
@@ -701,8 +769,14 @@ describe('ChannelHealthPage', () => {
         expect.anything()
       )
     )
-    expect(await screen.findByText('0.9 is greater than 0.11')).toBeVisible()
-    expect(screen.getByText('Answer Matched')).toBeVisible()
+    expect(
+      await screen.findByText('Group × Model IQ Leaderboard')
+    ).toBeVisible()
+    expect(screen.getByText('Suspected Downgrade')).toBeVisible()
+    expect(screen.getByText('7^12 = 1 mod 13 so guessing 7')).toBeVisible()
+    expect(screen.getAllByText('default').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('vip').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Primary OpenAI')).not.toBeInTheDocument()
   })
 
   test('shows error state with retry when overview fails', async () => {
@@ -726,5 +800,396 @@ describe('ChannelHealthPage', () => {
       await screen.findByText('Failed to load channel health')
     ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+  })
+
+  test('progressively caps large model lists at 50 rows with show-all toggle', async () => {
+    const manyModels = Array.from({ length: 65 }, (_, idx) => ({
+      model_name: `model-${String(idx + 1).padStart(2, '0')}`,
+      configured: true,
+      disabled: false,
+      status: 'healthy' as const,
+      total_requests: 10,
+      success_count: 10,
+      error_count: 0,
+      success_rate: 1,
+      error_rate: 0,
+      errors_per_hour: 0,
+      errors_per_minute: 0,
+      avg_latency_ms: 200,
+      last_request_at: 1_766_686_300,
+      last_error_at: 0,
+      error_codes: [],
+      timeline: [],
+    }))
+
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/channel/health/summary') {
+        return { data: { success: true, data: buildSummaryPayload('24h') } }
+      }
+      if (url === '/api/channel/health/auto-ban') {
+        return { data: { success: true, data: buildAutoBanPayload() } }
+      }
+      if (url === '/api/channel/health/text-test') {
+        return { data: { success: true, data: buildTextTestPayload() } }
+      }
+      if (url === '/api/channel/3/health') {
+        return {
+          data: {
+            success: true,
+            data: {
+              ...buildReport(3),
+              total_models: manyModels.length,
+              active_models: manyModels.length,
+              models: manyModels,
+            },
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelHealthPage />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('model-01')).toBeVisible()
+    expect(screen.queryByText('model-65')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Show all (65)' }))
+    expect(screen.getByText('model-65')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'Show less' }))
+    expect(screen.queryByText('model-65')).not.toBeInTheDocument()
+  })
+
+  test('renders pulse matrix, group rollup, heatmap, and auto-groups large channel fleets', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/channel/health/summary') {
+        return { data: { success: true, data: buildSummaryPayload('24h') } }
+      }
+      if (url === '/api/channel/health/auto-ban') {
+        return { data: { success: true, data: buildAutoBanPayload() } }
+      }
+      if (url === '/api/channel/health/text-test') {
+        return { data: { success: true, data: buildTextTestPayload() } }
+      }
+      if (url === '/api/channel/3/health') {
+        return { data: { success: true, data: buildReport(3) } }
+      }
+      if (url === '/api/channel/1/health') {
+        return { data: { success: true, data: buildReport(1) } }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelHealthPage />
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('Health Pulse')).toBeVisible()
+    expect(screen.getByText('Poor')).toBeVisible()
+    expect(screen.getByText('Good')).toBeVisible()
+    expect(screen.getByText('1.85 s')).toBeVisible()
+    expect(screen.getByText('420 ms')).toBeVisible()
+    expect(screen.getByText(/Top Fleet Errors/)).toBeVisible()
+
+    // Switch to Group Rollup view and expand a group row
+    await user.click(screen.getByRole('button', { name: 'Group Rollup' }))
+    expect(screen.getByText('By Group')).toBeVisible()
+    const geminiGroupRow = screen.getByRole('button', {
+      name: /gemini-backup/i,
+    })
+    await user.click(geminiGroupRow)
+    expect(
+      screen.getByRole('button', { name: 'Open in Heatmap' })
+    ).toBeVisible()
+
+    // Switch to Heatmap view and toggle Flat Grid
+    await user.click(screen.getByRole('button', { name: 'Heatmap' }))
+    expect(screen.getByText('Grouped by Group')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Flat Grid' }))
+    expect(
+      screen.getByRole('button', { name: /Primary OpenAI \(#1\)/i })
+    ).toBeVisible()
+
+    // Switch back to Matrix view
+    await user.click(screen.getByRole('button', { name: 'Matrix view' }))
+    expect(screen.getByText('Health Pulse')).toBeVisible()
+  })
+
+  test('auto-defaults to Group Rollup for large fleets (120 channels) with issues-only triage and heatmap mapping', async () => {
+    const groupNames = [
+      'openai-prod',
+      'claude-pro',
+      'gemini-fast',
+      'deepseek-pool',
+      'vip-direct',
+      'backup-pool',
+    ]
+    const largeChannels = Array.from({ length: 120 }, (_, idx) => {
+      const id = idx + 1
+      const group = groupNames[idx % groupNames.length]
+      let status: 'unhealthy' | 'degraded' | 'healthy' | 'idle' = 'healthy'
+      let total = 100
+      let ok = 99
+      let err = 1
+      if (idx < 6) {
+        status = 'unhealthy'
+        ok = 40
+        err = 60
+      } else if (idx < 18) {
+        status = 'degraded'
+        ok = 88
+        err = 12
+      } else if (idx >= 100) {
+        status = 'idle'
+        total = 0
+        ok = 0
+        err = 0
+      }
+      return {
+        channel_id: id,
+        channel_name: `Node-${id}`,
+        channel_type: 1,
+        channel_status: 1,
+        groups: [group],
+        auto_ban: true,
+        disabled_models_count: 0,
+        total_models: 3,
+        status,
+        total_requests: total,
+        success_count: ok,
+        error_count: err,
+        success_rate: total > 0 ? ok / total : 0,
+        error_rate: total > 0 ? err / total : 0,
+        errors_per_hour: err / 24,
+        errors_per_minute: 0,
+        avg_latency_ms: total > 0 ? 500 + (idx % 5) * 300 : 0,
+        active_models: total > 0 ? 3 : 0,
+        unhealthy_models: status === 'unhealthy' ? 2 : 0,
+        degraded_models: status === 'degraded' ? 1 : 0,
+        top_error_code: err > 0 ? 'rate_limit_exceeded' : undefined,
+        top_status_code: err > 0 ? 429 : undefined,
+        top_error_count: err,
+        last_error_at: err > 0 ? 1_766_686_200 : 0,
+      }
+    })
+
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/channel/health/summary') {
+        return {
+          data: {
+            success: true,
+            data: {
+              window: '24h',
+              window_start: 1_766_600_000,
+              window_end: 1_766_686_400,
+              channels: largeChannels,
+            },
+          },
+        }
+      }
+      if (url === '/api/channel/health/auto-ban') {
+        return { data: { success: true, data: buildAutoBanPayload() } }
+      }
+      if (url === '/api/channel/health/text-test') {
+        return { data: { success: true, data: buildTextTestPayload() } }
+      }
+      if (url === '/api/channel/1/health') {
+        return { data: { success: true, data: buildReport(1) } }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChannelHealthPage />
+      </QueryClientProvider>
+    )
+
+    // Large fleet defaults directly to Group Rollup with 6 clusters
+    expect(await screen.findByText('6 clusters · 120 channels')).toBeVisible()
+
+    // One-click Issues Only filters down to 18 problematic channels
+    await user.click(screen.getByRole('button', { name: /Issues Only/i }))
+    expect(screen.getByText('Showing 18 of 120 channels')).toBeVisible()
+
+    // Switch to Heatmap and verify all 18 issue channels are mapped
+    await user.click(screen.getByRole('button', { name: 'Heatmap' }))
+    expect(screen.getByText('18 channels mapped')).toBeVisible()
+  })
+
+  test('renders standalone Public Status Page with commercial uptime bars and zero-traffic default healthy groups', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/channel/health/groups') {
+        return {
+          data: {
+            success: true,
+            data: {
+              window: '24h',
+              window_start: 1_766_600_000,
+              window_end: 1_766_686_400,
+              window_seconds: 86400,
+              bucket_seconds: 3600,
+              generated_at: 1_766_686_400,
+              overall_status: 'degraded',
+              overall_success_rate: 0.92,
+              overall_success_rate_percent: 92,
+              overall_avg_latency_ms: 420,
+              total_groups: 2,
+              healthy_groups: 1,
+              degraded_groups: 1,
+              unhealthy_groups: 0,
+              overall_timeline: [
+                {
+                  ts: 1_766_682_800,
+                  status: 'degraded',
+                  success_rate: 0.92,
+                  success_rate_percent: 92,
+                },
+              ],
+              groups: [
+                {
+                  group: 'vip',
+                  description: 'VIP Priority Pool',
+                  status: 'degraded',
+                  success_rate: 0.92,
+                  success_rate_percent: 92,
+                  avg_latency_ms: 420,
+                  timeline: [
+                    {
+                      ts: 1_766_682_800,
+                      status: 'degraded',
+                      success_rate: 0.92,
+                      success_rate_percent: 92,
+                    },
+                  ],
+                },
+                {
+                  group: 'idle-pool',
+                  status: 'healthy',
+                  success_rate: 1,
+                  success_rate_percent: 100,
+                  avg_latency_ms: 0,
+                  timeline: [
+                    {
+                      ts: 1_766_682_800,
+                      status: 'healthy',
+                      success_rate: 1,
+                      success_rate_percent: 100,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+
+    const user = userEvent.setup()
+    const rootRoute = createRootRoute({
+      component: () => <PublicStatusPage />,
+    })
+    const testRouter = createRouter({
+      routeTree: rootRoute,
+      history: createMemoryHistory({ initialEntries: ['/status'] }),
+    })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DirectionProvider>
+          <RouterProvider router={testRouter} />
+        </DirectionProvider>
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByText('Partial Service Degradation')).toBeVisible()
+    expect(screen.getByText('VIP Priority Pool')).toBeVisible()
+    expect(screen.getByText('idle-pool')).toBeVisible()
+    expect(
+      screen.queryByText('No Traffic · Default OK')
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Requests Observed')).not.toBeInTheDocument()
+    expect(screen.getByText('100%')).toBeVisible()
+    expect(screen.getByText('Public Status JSON API')).toBeVisible()
+
+    // Filter to affected groups hides operational idle-pool
+    await user.click(
+      screen.getByRole('button', { name: /Filter Affected Groups/i })
+    )
+    expect(screen.queryByText('idle-pool')).not.toBeInTheDocument()
+    expect(screen.getByText('VIP Priority Pool')).toBeVisible()
+  })
+
+  test('supports creating, switching, saving, and deleting custom IQ question banks', async () => {
+    let currentPayload = buildTextTestPayload()
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/channel/health/text-test') {
+        return { data: { success: true, data: currentPayload } }
+      }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    const putSpy = vi
+      .spyOn(api, 'put')
+      .mockImplementation(async (_url, body) => {
+        const cfg = body as ChannelHealthTextTestPayload['config']
+        currentPayload = { ...currentPayload, config: cfg }
+        return {
+          data: {
+            success: true,
+            data: currentPayload,
+          },
+        }
+      })
+
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ModelIqPage />
+      </QueryClientProvider>
+    )
+
+    // Open New Question Bank modal and create a custom bank
+    await user.click(
+      await screen.findByRole('button', { name: /New Question Bank/i })
+    )
+    const nameInput = await screen.findByLabelText('Question Bank Name')
+    await user.type(nameInput, 'Coding Anti-Downgrade Bank')
+    await user.click(screen.getByRole('button', { name: 'Create Bank' }))
+
+    // New custom bank appears and becomes active
+    expect(
+      (await screen.findAllByText('Coding Anti-Downgrade Bank')).length
+    ).toBeGreaterThanOrEqual(1)
+
+    // Save sends active_suite_id and suites array to backend
+    await user.click(
+      screen.getByRole('button', { name: /Save Suite & Schedule/i })
+    )
+    expect(putSpy).toHaveBeenCalledTimes(1)
+    const savedCfg = putSpy.mock.calls[0]?.[1] as {
+      active_suite_id?: string
+      suites?: Array<{ id: string; name: string }>
+    }
+    expect(savedCfg.suites).toHaveLength(1)
+    expect(savedCfg.suites?.[0]?.name).toBe('Coding Anti-Downgrade Bank')
+    expect(savedCfg.active_suite_id).toBe(savedCfg.suites?.[0]?.id)
+
+    // Delete the custom bank via confirmation dialog
+    await user.click(
+      screen.getByRole('button', { name: 'Delete Question Bank' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(
+      screen.queryByText('Coding Anti-Downgrade Bank')
+    ).not.toBeInTheDocument()
   })
 })

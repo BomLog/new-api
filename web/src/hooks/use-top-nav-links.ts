@@ -85,6 +85,11 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Rankings'), href: '/rankings', requiresAuth })
   }
 
+  // Service Status
+  if (modules?.status !== false) {
+    links.push({ title: t('Status'), href: '/status' })
+  }
+
   // Docs (supports external links)
   if (modules?.docs !== false) {
     if (docsLink) {

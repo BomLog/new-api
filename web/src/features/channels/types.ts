@@ -529,6 +529,8 @@ export interface ChannelHealthSummary {
   channel_name?: string
   channel_type?: number
   channel_status?: number
+  groups?: string[]
+  tag?: string
   auto_ban?: boolean
   status_reason?: string
   auto_enable_at?: number
@@ -542,6 +544,7 @@ export interface ChannelHealthSummary {
   error_rate: number
   errors_per_hour: number
   errors_per_minute: number
+  avg_latency_ms?: number
   active_models: number
   unhealthy_models: number
   degraded_models: number
@@ -549,12 +552,53 @@ export interface ChannelHealthSummary {
   top_status_code?: number
   top_error_count?: number
   last_error_at: number
+  timeline?: ChannelHealthTimelinePoint[]
 }
 
 export interface ChannelsHealthSummaryPayload {
   window: ChannelHealthWindow
-  items: Record<string, ChannelHealthSummary>
+  window_start?: number
+  window_end?: number
+  window_seconds?: number
+  bucket_seconds?: number
+  items?: Record<string, ChannelHealthSummary>
   channels: ChannelHealthSummary[]
+}
+
+export interface PublicGroupHealthTimelinePoint {
+  ts: number
+  status: ChannelHealthStatus
+  success_rate: number
+  success_rate_percent: number
+}
+
+export interface PublicGroupHealthItem {
+  group: string
+  description?: string
+  status: ChannelHealthStatus
+  success_rate: number
+  success_rate_percent: number
+  avg_latency_ms: number
+  timeline?: PublicGroupHealthTimelinePoint[]
+}
+
+export interface PublicGroupHealthSummaryPayload {
+  window: ChannelHealthWindow
+  window_start: number
+  window_end: number
+  window_seconds: number
+  bucket_seconds?: number
+  generated_at: number
+  overall_status: ChannelHealthStatus
+  overall_success_rate: number
+  overall_success_rate_percent: number
+  overall_avg_latency_ms?: number
+  total_groups: number
+  healthy_groups: number
+  degraded_groups: number
+  unhealthy_groups: number
+  overall_timeline?: PublicGroupHealthTimelinePoint[]
+  groups: PublicGroupHealthItem[]
 }
 
 export type ChannelHealthAutoBanWindow = '15m' | '1h' | '6h' | '24h'
@@ -645,6 +689,38 @@ export type ChannelHealthTextTestMatchMode =
   | 'exact'
   | 'regex'
 
+export type ChannelHealthTextTestCaseCategory =
+  | 'logic'
+  | 'math'
+  | 'code'
+  | 'detail'
+  | 'instruction'
+  | 'needle'
+  | 'custom'
+
+export type ChannelHealthTextTestCaseDifficulty = 'medium' | 'hard' | 'extreme'
+
+export interface ChannelHealthTextTestCase {
+  id: string
+  title: string
+  category: ChannelHealthTextTestCaseCategory
+  difficulty: ChannelHealthTextTestCaseDifficulty
+  weight: number
+  prompt: string
+  system_prompt?: string
+  expected_answer?: string
+  match_mode: ChannelHealthTextTestMatchMode
+  enabled: boolean
+}
+
+export interface ChannelHealthTextTestSuite {
+  id: string
+  name: string
+  description?: string
+  cases: ChannelHealthTextTestCase[]
+  updated_at?: number
+}
+
 export interface ChannelHealthTextTestConfig {
   enabled: boolean
   prompt: string
@@ -659,7 +735,11 @@ export interface ChannelHealthTextTestConfig {
   expected_answer: string
   match_mode: ChannelHealthTextTestMatchMode
   fail_on_mismatch: boolean
+  active_suite_id?: string
+  suites?: ChannelHealthTextTestSuite[]
+  cases?: ChannelHealthTextTestCase[]
   models: string[]
+  groups: string[]
   channel_ids: number[]
   schedule_mode: ChannelHealthTextTestScheduleMode
   interval_minutes: number
@@ -675,9 +755,16 @@ export interface ChannelHealthTextTestConfig {
 
 export interface ChannelHealthTextTestItemResult {
   channel_id: number
-  channel_name: string
+  channel_name?: string
+  channel_groups?: string[]
   channel_type: number
   model_name: string
+  case_id?: string
+  case_title?: string
+  case_category?: ChannelHealthTextTestCaseCategory | string
+  case_difficulty?: ChannelHealthTextTestCaseDifficulty | string
+  case_weight?: number
+  expected_answer?: string
   success: boolean
   answer_matched?: boolean | null
   latency_ms: number
@@ -693,10 +780,32 @@ export interface ChannelHealthTextTestItemResult {
   tested_at: number
 }
 
+export interface ChannelHealthTextTestScoreRow {
+  channel_id: number
+  channel_groups: string[]
+  channel_type: number
+  model_name: string
+  total_cases: number
+  passed_cases: number
+  failed_cases: number
+  mismatched_cases: number
+  score: number
+  earned_weight: number
+  total_weight: number
+  avg_latency_ms: number
+  avg_reasoning_tokens: number
+  total_tokens: number
+  suspected_degrade: boolean
+  category_scores?: Record<string, number>
+}
+
 export interface ChannelHealthTextTestRun {
   id: string
   trigger: 'scheduled' | 'manual' | string
   prompt: string
+  case_count?: number
+  score?: number
+  suspected_degrades?: number
   reasoning_effort?: string
   thinking_budget?: number | null
   expected_answer?: string
@@ -708,14 +817,16 @@ export interface ChannelHealthTextTestRun {
   succeeded: number
   failed: number
   mismatched?: number
+  scoreboard?: ChannelHealthTextTestScoreRow[]
   items: ChannelHealthTextTestItemResult[]
 }
 
 export interface ChannelHealthTextTestChannelOption {
   id: number
-  name: string
+  name?: string
   type: number
   status: number
+  groups?: string[]
   test_model?: string
   models: string[]
 }
@@ -726,10 +837,10 @@ export interface ChannelHealthTextTestPayload {
   next_run_at: number
   runs: ChannelHealthTextTestRun[]
   available_models: string[]
+  available_groups?: string[]
   channels: ChannelHealthTextTestChannelOption[]
 }
 
-export interface ChannelHealthTextTestRunPayload
-  extends ChannelHealthTextTestPayload {
+export interface ChannelHealthTextTestRunPayload extends ChannelHealthTextTestPayload {
   run: ChannelHealthTextTestRun
 }
