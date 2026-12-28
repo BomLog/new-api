@@ -35,7 +35,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)
 		apiRouter.GET("/status", controller.GetStatus)
 		apiRouter.GET("/uptime/status", middleware.AdminAuth(), controller.GetUptimeKumaStatus)
-		apiRouter.GET("/channel/health/groups", middleware.PublicStatusRateLimit(), middleware.DisableCache(), middleware.HeaderNavModuleAuth("status"), controller.GetPublicGroupHealthSummary)
+		apiRouter.GET("/channel/health/groups", middleware.PublicStatusRateLimit(), middleware.HeaderNavModuleAuth("status"), controller.GetPublicGroupHealthSummary)
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
 		apiRouter.GET("/status/test", middleware.AdminAuth(), controller.TestStatus)
 		apiRouter.GET("/notice", controller.GetNotice)

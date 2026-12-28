@@ -175,6 +175,9 @@ func main() {
 	// Channel Health scheduled text test task (runs configured interval/daily/one-time text probes)
 	controller.StartChannelHealthTextTestTask()
 
+	// Public group status precomputed snapshot worker (keeps GET /api/channel/health/groups lock-free & DB-free)
+	controller.StartPublicGroupHealthSnapshotTask()
+
 	// Report this process as a system instance so the System Info page can show
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()

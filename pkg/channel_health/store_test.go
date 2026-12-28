@@ -584,3 +584,71 @@ func TestHistoricalSQLBuildersAndKeysetPagination(t *testing.T) {
 	assert.Equal(t, int64(totalErrorLogs), report.TotalRequests)
 	assert.Equal(t, int64(totalErrorLogs), report.ErrorCount)
 }
+
+func TestQueryChannelsPublicMetricsNeverQueriesDBAndIncludesLoadedHistory(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+
+	oldLogDB := model.LOG_DB
+	oldLogType := common.LogDatabaseType()
+	model.LOG_DB = db
+	common.SetLogDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		model.LOG_DB = oldLogDB
+		common.SetLogDatabaseType(oldLogType)
+	})
+
+	processStart := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    1,
+		ChannelId: 42,
+		Type:      model.LogTypeConsume,
+		ModelName: "gpt-4o",
+		UseTime:   3,
+		CreatedAt: processStart.Add(-48 * time.Hour).Unix(),
+		RequestId: "pub-hist-ok",
+	}).Error)
+
+	now := processStart
+	store := NewStore(func() time.Time { return now })
+	now = processStart.Add(10 * time.Minute)
+
+	// Record 2 live attempts (1 ok, 1 error)
+	store.Record(AttemptSample{
+		ChannelId: 42,
+		Model:     "gpt-4o",
+		Success:   true,
+		LatencyMs: 200,
+		Timestamp: processStart.Add(2 * time.Minute).Unix(),
+	})
+	store.Record(AttemptSample{
+		ChannelId: 42,
+		Model:     "gpt-4o",
+		Success:   false,
+		LatencyMs: 400,
+		Timestamp: processStart.Add(3 * time.Minute).Unix(),
+	})
+
+	// 1. Public metrics query MUST NOT trigger historical DB backfill for 7d.
+	beforeMetrics := store.QueryChannelsPublicMetrics([]int{42}, ResolveWindow(Window7d), now)
+	require.Contains(t, beforeMetrics, 42)
+	assert.Equal(t, int64(2), beforeMetrics[42].TotalRequests)
+	assert.Equal(t, int64(1), beforeMetrics[42].SuccessCount)
+	assert.Equal(t, int64(600), beforeMetrics[42].TotalLatencyMs)
+	assert.Equal(t, int64(2), beforeMetrics[42].LatencyCount)
+	store.mu.RLock()
+	assert.Equal(t, store.processStartedAt, store.histCoveredFrom, "public metrics must never trigger DB historical backfill")
+	store.mu.RUnlock()
+
+	// 2. Once background/admin backfill populates history, public metrics includes both live + historical counts.
+	store.ensureHistoricalLoaded(context.Background(), processStart.Add(-72*time.Hour).Unix())
+	afterMetrics := store.QueryChannelsPublicMetrics([]int{42}, ResolveWindow(Window7d), now)
+	require.Contains(t, afterMetrics, 42)
+	assert.Equal(t, int64(3), afterMetrics[42].TotalRequests)
+	assert.Equal(t, int64(2), afterMetrics[42].SuccessCount)
+}

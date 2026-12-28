@@ -150,9 +150,6 @@ export async function getPublicGroupHealthSummary(
   signal?: AbortSignal
 ): Promise<PublicGroupHealthSummaryPayload> {
   const params: Record<string, string> = { window }
-  if (window === 'today') {
-    params.tz_offset = String(-new Date().getTimezoneOffset())
-  }
   if (groups && groups.length > 0) {
     params.group = groups.join(',')
   }

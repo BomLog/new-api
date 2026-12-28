@@ -327,6 +327,37 @@ func PickWeightedChannel(targetChannels []*Channel) (*Channel, error) {
 	return nil, errors.New("channel not found")
 }
 
+// CachedChannelGroupEntry holds minimal channel routing metadata for
+// in-memory health rollups without querying the primary database.
+type CachedChannelGroupEntry struct {
+	Id     int
+	Groups []string
+}
+
+// GetCachedEnabledChannelGroups returns enabled channel IDs and groups from
+// memory cache when MemoryCacheEnabled is active and populated.
+func GetCachedEnabledChannelGroups() ([]CachedChannelGroupEntry, bool) {
+	if !common.MemoryCacheEnabled {
+		return nil, false
+	}
+	channelSyncLock.RLock()
+	defer channelSyncLock.RUnlock()
+	if channelsIDM == nil {
+		return nil, false
+	}
+	entries := make([]CachedChannelGroupEntry, 0, len(channelsIDM))
+	for _, ch := range channelsIDM {
+		if ch == nil || ch.Id <= 0 || ch.Status != common.ChannelStatusEnabled {
+			continue
+		}
+		entries = append(entries, CachedChannelGroupEntry{
+			Id:     ch.Id,
+			Groups: ch.GetGroups(),
+		})
+	}
+	return entries, true
+}
+
 func CacheGetChannel(id int) (*Channel, error) {
 	if !common.MemoryCacheEnabled {
 		return GetChannelById(id, true)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -598,7 +599,7 @@ func TestPublicGroupHealthSummaryDefaultsNoTrafficToSuccess(t *testing.T) {
 	assert.Equal(t, channelhealth.StatusHealthy, filteredResp.Data.OverallStatus)
 	assert.Equal(t, 100.0, filteredResp.Data.OverallSuccessRatePercent)
 
-	// Verify ?group= parameter length and count bounds reject abusive inputs.
+	// Verify ?group= parameter length, count, and public-group whitelist reject abusive/cache-busting inputs.
 	tooMany := make([]string, maxPublicHealthGroupFilterCount+1)
 	for i := range tooMany {
 		tooMany[i] = fmt.Sprintf("g%d", i)
@@ -613,17 +614,55 @@ func TestPublicGroupHealthSummaryDefaultsNoTrafficToSuccess(t *testing.T) {
 	r.ServeHTTP(recTooLong, reqTooLong)
 	assert.Equal(t, http.StatusBadRequest, recTooLong.Code)
 
-	// Verify tz_offset cache key normalization prevents cache explosion.
+	reqUnknownGroup := httptest.NewRequest(http.MethodGet, "/api/channel/health/groups?window=1h&group=random-cache-buster", nil)
+	recUnknownGroup := httptest.NewRecorder()
+	r.ServeHTTP(recUnknownGroup, reqUnknownGroup)
+	assert.Equal(t, http.StatusBadRequest, recUnknownGroup.Code)
+
+	// Verify Cache-Control, ETag, and 304 Not Modified on default pre-encoded fast path.
+	assert.Equal(t, "public, max-age=10, s-maxage=15, stale-while-revalidate=30", rec.Header().Get("Cache-Control"))
+	etag := rec.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+
+	req304 := httptest.NewRequest(http.MethodGet, "/api/channel/health/groups?window=1h", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	r.ServeHTTP(rec304, req304)
+	assert.Equal(t, http.StatusNotModified, rec304.Code)
+	assert.Empty(t, rec304.Body.Bytes())
+
+	// Verify 7d window serves longer CDN Cache-Control and withstands concurrent bursts cleanly.
+	req7d := httptest.NewRequest(http.MethodGet, "/api/channel/health/groups?window=7d", nil)
+	rec7d := httptest.NewRecorder()
+	r.ServeHTTP(rec7d, req7d)
+	require.Equal(t, http.StatusOK, rec7d.Code)
+	assert.Equal(t, "public, max-age=60, s-maxage=120, stale-while-revalidate=180", rec7d.Header().Get("Cache-Control"))
+	etag7d := rec7d.Header().Get("ETag")
+	require.NotEmpty(t, etag7d)
+
+	var burstWG sync.WaitGroup
+	for range 32 {
+		burstWG.Go(func() {
+			recBurst := httptest.NewRecorder()
+			r.ServeHTTP(recBurst, httptest.NewRequest(http.MethodGet, "/api/channel/health/groups?window=7d", nil))
+			assert.Equal(t, http.StatusOK, recBurst.Code)
+			assert.Equal(t, etag7d, recBurst.Header().Get("ETag"))
+		})
+	}
+	burstWG.Wait()
+
+	// Verify arbitrary tz_offset parameters collapse to fixed window keys to prevent cache fragmentation.
 	k1, _ := resolvePublicHealthCacheKey(channelhealth.ResolveWindow("24h"), "480")
 	k2, _ := resolvePublicHealthCacheKey(channelhealth.ResolveWindow("24h"), "-300")
 	assert.Equal(t, "24h", k1)
 	assert.Equal(t, k1, k2)
 	kt1, _ := resolvePublicHealthCacheKey(channelhealth.ResolveWindow("today"), "487")
-	kt2, _ := resolvePublicHealthCacheKey(channelhealth.ResolveWindow("today"), "481")
-	assert.Equal(t, "today:480", kt1)
+	kt2, _ := resolvePublicHealthCacheKey(channelhealth.ResolveWindow("today"), "-480")
+	assert.Equal(t, "today", kt1)
 	assert.Equal(t, kt1, kt2)
 
-	// Verify HeaderNavModules status toggle blocks disabled / login-required access.
+	// Verify HeaderNavModules status toggle blocks disabled / login-required access and uses private no-store.
+	assert.Equal(t, "private, no-store", publicGroupHealthCacheControl(channelhealth.Window7d, false))
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap["HeaderNavModules"] = `{"status":{"enabled":false,"requireAuth":false}}`
 	common.OptionMapRWMutex.Unlock()

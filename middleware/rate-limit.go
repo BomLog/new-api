@@ -197,7 +197,7 @@ func GlobalWebRateLimit(frontendFS static.ServeFileSystem) func(c *gin.Context) 
 }
 
 const (
-	publicStatusRateLimitNum      = 60
+	publicStatusRateLimitNum      = 30
 	publicStatusRateLimitDuration = 60
 )
 

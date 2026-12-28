@@ -35,7 +35,7 @@ const (
 	maxHistoricalErrorLogBatch = 50000
 	historicalErrorLogPageSize = 2000
 	historicalBackfillTimeout  = 20 * time.Second
-	historicalErrorBackoff     = 10 * time.Second
+	historicalErrorBackoff     = 5 * time.Minute
 	otherErrorCodeBucketName   = "other"
 )
 
@@ -540,6 +540,142 @@ func (s *Store) QueryChannelHealthInLocation(ctx context.Context, channel *model
 	report.Timeline = finalizeTimeline(startTs, endTs, overallTimeline)
 
 	return report
+}
+
+// PublicTimelineSlot stores lightweight per-slot counts for public status
+// snapshots without allocating error maps or per-model maps.
+type PublicTimelineSlot struct {
+	Requests int64
+	Success  int64
+}
+
+// ChannelPublicMetrics holds flat channel-level aggregates used by the public
+// status snapshot worker. It avoids copying per-model or error-code maps.
+type ChannelPublicMetrics struct {
+	TotalRequests  int64
+	SuccessCount   int64
+	TotalLatencyMs int64
+	LatencyCount   int64
+	Slots          []PublicTimelineSlot
+}
+
+// QueryChannelsPublicMetrics aggregates lightweight channel success/latency
+// metrics and timeline slots in a single short RLock pass over in-memory
+// buckets. It NEVER triggers database historical backfill, guaranteeing that
+// public status snapshots cannot cause DB load or retry storms.
+func (s *Store) QueryChannelsPublicMetrics(
+	channelIds []int,
+	spec WindowSpec,
+	now time.Time,
+) map[int]ChannelPublicMetrics {
+	if now.IsZero() {
+		now = s.nowFunc()
+	}
+	startTs, endTs, _ := WindowBounds(spec, now)
+	alignedStart := alignBucket(startTs, spec.BucketSeconds)
+	slotCount := max(spec.TimelineBuckets, 1)
+
+	result := make(map[int]ChannelPublicMetrics, len(channelIds))
+	if len(channelIds) == 0 {
+		return result
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	includeHist := s.histDB == model.LOG_DB && len(s.histChannels) > 0
+
+	accumulateModels := func(m *ChannelPublicMetrics, models map[string]*modelSeries) {
+		for _, series := range models {
+			srcBuckets := series.minuteBuckets
+			if spec.UseHourBuckets {
+				srcBuckets = series.hourBuckets
+			}
+			for ts, b := range srcBuckets {
+				if ts < alignedStart || ts > endTs || b.requestCount == 0 {
+					continue
+				}
+				m.TotalRequests += b.requestCount
+				m.SuccessCount += b.successCount
+				m.TotalLatencyMs += b.totalLatencyMs
+				m.LatencyCount += b.latencyCount
+				idx := timelineSlotIndex(ts, startTs, endTs, slotCount)
+				if idx >= 0 && idx < slotCount {
+					if m.Slots == nil {
+						m.Slots = make([]PublicTimelineSlot, slotCount)
+					}
+					m.Slots[idx].Requests += b.requestCount
+					m.Slots[idx].Success += b.successCount
+				}
+			}
+		}
+	}
+
+	for _, channelId := range channelIds {
+		if channelId <= 0 {
+			continue
+		}
+		liveModels := s.channels[channelId]
+		var histModels map[string]*modelSeries
+		if includeHist {
+			histModels = s.histChannels[channelId]
+		}
+		if len(liveModels) == 0 && len(histModels) == 0 {
+			continue
+		}
+		var metrics ChannelPublicMetrics
+		if len(liveModels) > 0 {
+			accumulateModels(&metrics, liveModels)
+		}
+		if len(histModels) > 0 {
+			accumulateModels(&metrics, histModels)
+		}
+		if metrics.TotalRequests > 0 {
+			result[channelId] = metrics
+		}
+	}
+	return result
+}
+
+// TriggerHistoricalBackfillAsync schedules a single non-blocking background
+// historical backfill for the requested window if not already covered, running,
+// or within the error backoff window.
+func (s *Store) TriggerHistoricalBackfillAsync(windowRaw string) {
+	db := model.LOG_DB
+	if db == nil {
+		return
+	}
+	spec := ResolveWindow(windowRaw)
+	startTs, _, _ := WindowBounds(spec, s.nowFunc())
+	if startTs >= s.processStartedAt {
+		return
+	}
+	minRetentionStart := max(alignBucket(s.processStartedAt-hourRetentionSeconds, hourBucketSeconds), 0)
+	if startTs < minRetentionStart {
+		startTs = minRetentionStart
+	}
+	alignedNeed := alignBucket(startTs, hourBucketSeconds)
+	if alignedNeed < minRetentionStart {
+		alignedNeed = minRetentionStart
+	}
+
+	s.mu.RLock()
+	alreadyCovered := s.histDB == db && s.histCoveredFrom <= alignedNeed
+	inFlight := s.histFillCh != nil
+	inBackoff := s.histDB == db && !s.histLastErrAt.IsZero() && s.nowFunc().Sub(s.histLastErrAt) < historicalErrorBackoff
+	s.mu.RUnlock()
+	if alreadyCovered || inFlight || inBackoff {
+		return
+	}
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				common.SysError(common.LogText("channel health historical warmup panic: %v", r))
+			}
+		}()
+		s.ensureHistoricalLoaded(context.Background(), alignedNeed)
+	}()
 }
 
 func (s *Store) QueryChannelsSummary(ctx context.Context, channelIds []int, windowRaw string, role int) map[int]ChannelHealthSummary {

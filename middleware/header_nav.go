@@ -101,6 +101,10 @@ func parseHeaderNavBool(value any, fallback bool) bool {
 	}
 }
 
+func IsHeaderNavEnabled(module string) bool {
+	return getHeaderNavAccess(module).Enabled
+}
+
 func IsHeaderNavPublic(module string) bool {
 	access := getHeaderNavAccess(module)
 	return access.Enabled && !access.RequireAuth

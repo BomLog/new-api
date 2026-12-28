@@ -3,12 +3,16 @@ package controller
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -22,14 +26,15 @@ import (
 )
 
 const (
-	maxChannelHealthSummaryIDs        = 200
-	maxChannelHealthAdminBodyBytes    = int64(1 << 20)
-	maxPublicHealthGroupFilterBytes   = 1024
-	maxPublicHealthGroupFilterCount   = 30
-	publicGroupHealthCacheTTL         = 10 * time.Second
-	maxPublicGroupHealthCacheEntries  = 128
-	publicGroupHealthTimezoneStepMins = 15
-	publicGroupHealthQueryTimeout     = 15 * time.Second
+	maxChannelHealthSummaryIDs      = 200
+	maxChannelHealthAdminBodyBytes  = int64(1 << 20)
+	maxPublicHealthGroupFilterBytes = 1024
+	maxPublicHealthGroupFilterCount = 30
+	publicGroupHealthShortTTL       = 15 * time.Second
+	publicGroupHealthMediumTTL      = 30 * time.Second
+	publicGroupHealthLongTTL        = 3 * time.Minute
+	publicGroupHealthWorkerInterval = 15 * time.Second
+	publicGroupHealthQueryTimeout   = 5 * time.Second
 )
 
 // GetChannelHealth returns per-model recent success rates, error frequency,
@@ -227,21 +232,155 @@ type publicGroupHealthCacheEntry struct {
 	generatedAt     int64
 	slotTimestamps  []int64
 	groups          []publicGroupHealthCachedGroup
-	channelSummary  map[int]channelhealth.ChannelHealthSummary
+	groupByName     map[string]publicGroupHealthCachedGroup
+	channelMetrics  map[int]channelhealth.ChannelPublicMetrics
 	defaultResponse PublicGroupHealthSummaryResponse
+	defaultJSON     []byte
+	defaultETag     string
 	expiresAt       time.Time
 }
 
+type publicGroupHealthSnapshotBundle struct {
+	entries map[string]*publicGroupHealthCacheEntry
+}
+
 var (
-	publicGroupHealthCacheMu sync.RWMutex
-	publicGroupHealthCache   = make(map[string]*publicGroupHealthCacheEntry)
-	publicGroupHealthFlight  singleflight.Group
+	publicGroupHealthWindows = []string{
+		channelhealth.Window15m,
+		channelhealth.Window1h,
+		channelhealth.Window6h,
+		channelhealth.WindowToday,
+		channelhealth.Window24h,
+		channelhealth.Window7d,
+	}
+	publicGroupHealthStore         atomic.Pointer[publicGroupHealthSnapshotBundle]
+	publicGroupHealthPublishMu     sync.Mutex
+	publicGroupHealthFlight        singleflight.Group
+	publicGroupHealthWorkerOnce    sync.Once
+	publicGroupHealthWorkerRunning atomic.Bool
 )
 
 func resetPublicGroupHealthCache() {
-	publicGroupHealthCacheMu.Lock()
-	clear(publicGroupHealthCache)
-	publicGroupHealthCacheMu.Unlock()
+	publicGroupHealthPublishMu.Lock()
+	publicGroupHealthStore.Store(nil)
+	publicGroupHealthPublishMu.Unlock()
+}
+
+func publicGroupHealthWindowTTL(window string) time.Duration {
+	switch window {
+	case channelhealth.Window15m, channelhealth.Window1h:
+		return publicGroupHealthShortTTL
+	case channelhealth.Window7d:
+		return publicGroupHealthLongTTL
+	default:
+		return publicGroupHealthMediumTTL
+	}
+}
+
+func publicGroupHealthCacheControl(window string, isPublic bool) string {
+	if !isPublic {
+		return "private, no-store"
+	}
+	switch window {
+	case channelhealth.Window7d:
+		return "public, max-age=60, s-maxage=120, stale-while-revalidate=180"
+	case channelhealth.Window15m, channelhealth.Window1h:
+		return "public, max-age=10, s-maxage=15, stale-while-revalidate=30"
+	default:
+		return "public, max-age=15, s-maxage=30, stale-while-revalidate=60"
+	}
+}
+
+func ifNoneMatchMatches(headerVal, etag string) bool {
+	if headerVal == "" || etag == "" {
+		return false
+	}
+	cleanTarget := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for token := range strings.SplitSeq(headerVal, ",") {
+		trimmed := strings.TrimSpace(token)
+		if trimmed == "*" {
+			return true
+		}
+		if trimmed == etag || strings.TrimPrefix(trimmed, "W/") == cleanTarget {
+			return true
+		}
+	}
+	return false
+}
+
+func publishPublicGroupHealthEntries(updated map[string]*publicGroupHealthCacheEntry) {
+	if len(updated) == 0 {
+		return
+	}
+	publicGroupHealthPublishMu.Lock()
+	defer publicGroupHealthPublishMu.Unlock()
+
+	cur := publicGroupHealthStore.Load()
+	nextEntries := make(map[string]*publicGroupHealthCacheEntry, len(publicGroupHealthWindows))
+	if cur != nil {
+		maps.Copy(nextEntries, cur.entries)
+	}
+	maps.Copy(nextEntries, updated)
+	publicGroupHealthStore.Store(&publicGroupHealthSnapshotBundle{entries: nextEntries})
+}
+
+func refreshExpiredPublicGroupHealthSnapshots(forceAll bool) {
+	now := time.Now()
+	cur := publicGroupHealthStore.Load()
+	updated := make(map[string]*publicGroupHealthCacheEntry)
+
+	for _, win := range publicGroupHealthWindows {
+		if !forceAll && cur != nil {
+			if existing := cur.entries[win]; existing != nil && now.Before(existing.expiresAt) {
+				continue
+			}
+		}
+		spec := channelhealth.ResolveWindow(win)
+		entry, err := computePublicGroupHealthSnapshot(spec)
+		if err != nil {
+			common.SysError(common.LogText("public status snapshot refresh failed window=%s err=%v", win, err))
+			continue
+		}
+		updated[win] = entry
+	}
+	if len(updated) > 0 {
+		publishPublicGroupHealthEntries(updated)
+	}
+}
+
+// StartPublicGroupHealthSnapshotTask launches a single background worker that
+// precomputes public group status snapshots and pre-encoded JSON payloads on a
+// fixed schedule, keeping the public HTTP hot path completely lock-free and
+// isolated from database queries and relay lock contention.
+func StartPublicGroupHealthSnapshotTask() {
+	publicGroupHealthWorkerOnce.Do(func() {
+		publicGroupHealthWorkerRunning.Store(true)
+		go func() {
+			defer func() {
+				publicGroupHealthWorkerRunning.Store(false)
+				if r := recover(); r != nil {
+					common.SysError(common.LogText("public status snapshot worker panic: %v", r))
+				}
+			}()
+
+			// Warm 7d historical counts once asynchronously if status page is enabled,
+			// never blocking HTTP requests or causing retry storms.
+			if middleware.IsHeaderNavEnabled("status") {
+				channelhealth.DefaultStore().TriggerHistoricalBackfillAsync(channelhealth.Window7d)
+				refreshExpiredPublicGroupHealthSnapshots(true)
+			}
+
+			ticker := time.NewTicker(publicGroupHealthWorkerInterval)
+			defer ticker.Stop()
+			for range ticker.C {
+				if !middleware.IsHeaderNavEnabled("status") {
+					continue
+				}
+				channelhealth.DefaultStore().TriggerHistoricalBackfillAsync(channelhealth.Window7d)
+				refreshExpiredPublicGroupHealthSnapshots(false)
+			}
+		}()
+	})
 }
 
 func buildPublicSlotTimestamps(windowStart, windowEnd int64, count int) []int64 {
@@ -254,21 +393,6 @@ func buildPublicSlotTimestamps(windowStart, windowEnd int64, count int) []int64 
 		out[i] = windowStart + (span*int64(i))/int64(count)
 	}
 	return out
-}
-
-func publicTimelineSlotIndex(ts, windowStart, windowEnd int64, count int) int {
-	if count <= 1 {
-		return 0
-	}
-	if ts <= windowStart {
-		return 0
-	}
-	if ts >= windowEnd {
-		return count - 1
-	}
-	span := max(windowEnd-windowStart, int64(1))
-	idx := int(((ts - windowStart) * int64(count)) / span)
-	return min(max(idx, 0), count-1)
 }
 
 func buildPublicHealthTimeline(
@@ -298,59 +422,26 @@ func buildPublicHealthTimeline(
 	return points
 }
 
-func accumulateChannelTimeline(
-	slots []publicTimelineAccumulator,
-	slotTimestamps []int64,
-	timeline []channelhealth.TimelinePoint,
-	windowStart, windowEnd int64,
+func accumulatePublicChannelSlots(
+	dst []publicTimelineAccumulator,
+	src []channelhealth.PublicTimelineSlot,
 ) {
-	count := len(slots)
-	if count == 0 || len(timeline) == 0 {
-		return
-	}
-	if len(timeline) == count {
-		for i, pt := range timeline {
-			if pt.Ts > 0 {
-				slotTimestamps[i] = pt.Ts
-			}
-			if pt.TotalRequests <= 0 {
-				continue
-			}
-			slots[i].total += pt.TotalRequests
-			slots[i].success += pt.SuccessCount
-			slots[i].errors += pt.ErrorCount
-		}
-		return
-	}
-	for _, pt := range timeline {
-		if pt.TotalRequests <= 0 {
+	n := min(len(dst), len(src))
+	for i := range n {
+		if src[i].Requests <= 0 {
 			continue
 		}
-		idx := publicTimelineSlotIndex(pt.Ts, windowStart, windowEnd, count)
-		slots[idx].total += pt.TotalRequests
-		slots[idx].success += pt.SuccessCount
-		slots[idx].errors += pt.ErrorCount
+		dst[i].total += src[i].Requests
+		dst[i].success += src[i].Success
+		dst[i].errors += src[i].Requests - src[i].Success
 	}
 }
 
-func resolvePublicHealthCacheKey(spec channelhealth.WindowSpec, rawOffset string) (string, *time.Location) {
-	if !spec.CalendarToday {
-		return spec.Name, nil
-	}
-	trimmed := strings.TrimSpace(rawOffset)
-	if trimmed == "" {
-		_, offsetSec := time.Now().Zone()
-		quantized := ((offsetSec / 60) / publicGroupHealthTimezoneStepMins) * publicGroupHealthTimezoneStepMins
-		return spec.Name + ":" + strconv.Itoa(quantized), time.FixedZone("client", quantized*60)
-	}
-	offsetMinutes, err := strconv.Atoi(trimmed)
-	if err != nil || offsetMinutes < operation_setting.MinTimezoneOffsetMinutes || offsetMinutes > operation_setting.MaxTimezoneOffsetMinutes {
-		_, offsetSec := time.Now().Zone()
-		quantized := ((offsetSec / 60) / publicGroupHealthTimezoneStepMins) * publicGroupHealthTimezoneStepMins
-		return spec.Name + ":" + strconv.Itoa(quantized), time.FixedZone("client", quantized*60)
-	}
-	quantized := (offsetMinutes / publicGroupHealthTimezoneStepMins) * publicGroupHealthTimezoneStepMins
-	return spec.Name + ":" + strconv.Itoa(quantized), time.FixedZone("client", quantized*60)
+// resolvePublicHealthCacheKey maps any public status query onto a fixed small
+// set of window keys using the server's timezone so arbitrary client tz_offset
+// values cannot fragment cache entries or bypass edge CDNs.
+func resolvePublicHealthCacheKey(spec channelhealth.WindowSpec, _ string) (string, *time.Location) {
+	return spec.Name, nil
 }
 
 func buildPublicGroupHealthResponseFromEntry(
@@ -389,21 +480,19 @@ func buildPublicGroupHealthResponseFromEntry(
 		}
 	}
 
-	var overallTotal, overallSuccess int64
-	var overallWeightedLatency float64
-	var overallLatencyWeight int64
-	slotTimestamps := slices.Clone(entry.slotTimestamps)
-	overallTimelineSlots := make([]publicTimelineAccumulator, len(slotTimestamps))
+	var overallTotal, overallSuccess, overallLatencySum, overallLatencyCount int64
+	overallTimelineSlots := make([]publicTimelineAccumulator, len(entry.slotTimestamps))
 
 	for _, chID := range matchedChannelIDs {
-		s := entry.channelSummary[chID]
-		overallTotal += s.TotalRequests
-		overallSuccess += s.SuccessCount
-		if s.TotalRequests > 0 && s.AvgLatencyMs > 0 {
-			overallWeightedLatency += float64(s.AvgLatencyMs) * float64(s.TotalRequests)
-			overallLatencyWeight += s.TotalRequests
+		m, ok := entry.channelMetrics[chID]
+		if !ok || m.TotalRequests <= 0 {
+			continue
 		}
-		accumulateChannelTimeline(overallTimelineSlots, slotTimestamps, s.Timeline, entry.windowStart, entry.windowEnd)
+		overallTotal += m.TotalRequests
+		overallSuccess += m.SuccessCount
+		overallLatencySum += m.TotalLatencyMs
+		overallLatencyCount += m.LatencyCount
+		accumulatePublicChannelSlots(overallTimelineSlots, m.Slots)
 	}
 
 	overallStatus := channelhealth.StatusHealthy
@@ -414,8 +503,8 @@ func buildPublicGroupHealthResponseFromEntry(
 		overallRate = float64(overallSuccess) / float64(overallTotal)
 		overallPercent = math.Round(overallRate*10000) / 100
 		overallStatus = channelhealth.ClassifyHealthStatus(overallTotal, overallSuccess)
-		if overallLatencyWeight > 0 {
-			overallAvgLatency = math.Round((overallWeightedLatency/float64(overallLatencyWeight))*10) / 10
+		if overallLatencyCount > 0 {
+			overallAvgLatency = math.Round((float64(overallLatencySum)/float64(overallLatencyCount))*10) / 10
 		}
 	}
 
@@ -434,12 +523,39 @@ func buildPublicGroupHealthResponseFromEntry(
 		HealthyGroups:             healthyGroups,
 		DegradedGroups:            degradedGroups,
 		UnhealthyGroups:           unhealthyGroups,
-		OverallTimeline:           buildPublicHealthTimeline(slotTimestamps, overallTimelineSlots),
+		OverallTimeline:           buildPublicHealthTimeline(entry.slotTimestamps, overallTimelineSlots),
 		Groups:                    items,
 	}
 }
 
-func computePublicGroupHealthSnapshot(spec channelhealth.WindowSpec, loc *time.Location) (*publicGroupHealthCacheEntry, error) {
+func loadEnabledChannelGroupsForPublicStatus(ctx context.Context) ([]model.CachedChannelGroupEntry, error) {
+	if cached, ok := model.GetCachedEnabledChannelGroups(); ok {
+		return cached, nil
+	}
+	if model.DB == nil {
+		return nil, nil
+	}
+	var channels []*model.Channel
+	if err := model.DB.WithContext(ctx).
+		Select("id", "group").
+		Where("status = ?", common.ChannelStatusEnabled).
+		Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	entries := make([]model.CachedChannelGroupEntry, 0, len(channels))
+	for _, ch := range channels {
+		if ch == nil || ch.Id <= 0 {
+			continue
+		}
+		entries = append(entries, model.CachedChannelGroupEntry{
+			Id:     ch.Id,
+			Groups: ch.GetGroups(),
+		})
+	}
+	return entries, nil
+}
+
+func computePublicGroupHealthSnapshot(spec channelhealth.WindowSpec) (*publicGroupHealthCacheEntry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), publicGroupHealthQueryTimeout)
 	defer cancel()
 
@@ -459,24 +575,23 @@ func computePublicGroupHealthSnapshot(spec channelhealth.WindowSpec, loc *time.L
 		buckets[name] = &groupBucket{}
 	}
 
-	var channels []*model.Channel
+	var enabledChannels []model.CachedChannelGroupEntry
 	if len(buckets) > 0 {
-		if err := model.DB.WithContext(ctx).
-			Select("id", "group").
-			Where("status = ?", common.ChannelStatusEnabled).
-			Find(&channels).Error; err != nil {
+		var err error
+		enabledChannels, err = loadEnabledChannelGroupsForPublicStatus(ctx)
+		if err != nil {
 			return nil, err
 		}
 	}
 
-	matchedChannelIDs := make([]int, 0, len(channels))
-	seenChannel := make(map[int]struct{}, len(channels))
-	for _, ch := range channels {
-		if ch == nil || ch.Id <= 0 {
+	matchedChannelIDs := make([]int, 0, len(enabledChannels))
+	seenChannel := make(map[int]struct{}, len(enabledChannels))
+	for _, ch := range enabledChannels {
+		if ch.Id <= 0 {
 			continue
 		}
 		matchedAny := false
-		for _, g := range normalizeTextTestChannelGroups(ch.GetGroups()) {
+		for _, g := range normalizeTextTestChannelGroups(ch.Groups) {
 			b, allowed := buckets[g]
 			if !allowed {
 				continue
@@ -492,18 +607,14 @@ func computePublicGroupHealthSnapshot(spec channelhealth.WindowSpec, loc *time.L
 		}
 	}
 
-	summaries := channelhealth.DefaultStore().QueryChannelsSummaryInLocation(
-		ctx,
+	now := time.Now()
+	// Strictly memory-only, single-RLock aggregation (never triggers DB log scans).
+	channelMetrics := channelhealth.DefaultStore().QueryChannelsPublicMetrics(
 		matchedChannelIDs,
-		spec.Name,
-		common.RoleCommonUser,
-		loc,
+		spec,
+		now,
 	)
 
-	now := time.Now()
-	if loc != nil {
-		now = now.In(loc)
-	}
 	windowStart, windowEnd, windowSeconds := channelhealth.WindowBounds(spec, now)
 	timelineSlotsCount := max(spec.TimelineBuckets, 1)
 	displayBucketSeconds := max(windowSeconds/int64(timelineSlotsCount), int64(60))
@@ -515,20 +626,19 @@ func computePublicGroupHealthSnapshot(spec channelhealth.WindowSpec, loc *time.L
 	unhealthyGroups := 0
 
 	for groupName, b := range buckets {
-		var totalReq, successCount int64
-		var weightedLatency float64
-		var latencyWeight int64
+		var totalReq, successCount, latencySum, latencyCount int64
 		groupTimelineSlots := make([]publicTimelineAccumulator, timelineSlotsCount)
 
 		for _, chID := range b.channelIDs {
-			s := summaries[chID]
-			totalReq += s.TotalRequests
-			successCount += s.SuccessCount
-			if s.TotalRequests > 0 && s.AvgLatencyMs > 0 {
-				weightedLatency += float64(s.AvgLatencyMs) * float64(s.TotalRequests)
-				latencyWeight += s.TotalRequests
+			m, ok := channelMetrics[chID]
+			if !ok || m.TotalRequests <= 0 {
+				continue
 			}
-			accumulateChannelTimeline(groupTimelineSlots, slotTimestamps, s.Timeline, windowStart, windowEnd)
+			totalReq += m.TotalRequests
+			successCount += m.SuccessCount
+			latencySum += m.TotalLatencyMs
+			latencyCount += m.LatencyCount
+			accumulatePublicChannelSlots(groupTimelineSlots, m.Slots)
 		}
 
 		var (
@@ -548,8 +658,8 @@ func computePublicGroupHealthSnapshot(spec channelhealth.WindowSpec, loc *time.L
 			successRate = float64(successCount) / float64(totalReq)
 			successRatePercent = math.Round(successRate*10000) / 100
 			status = channelhealth.ClassifyHealthStatus(totalReq, successCount)
-			if latencyWeight > 0 {
-				avgLatencyMs = math.Round((weightedLatency/float64(latencyWeight))*10) / 10
+			if latencyCount > 0 {
+				avgLatencyMs = math.Round((float64(latencySum)/float64(latencyCount))*10) / 10
 			}
 		}
 
@@ -596,24 +706,25 @@ func computePublicGroupHealthSnapshot(spec channelhealth.WindowSpec, loc *time.L
 	})
 
 	items := make([]PublicGroupHealthItem, len(cachedGroups))
+	groupByName := make(map[string]publicGroupHealthCachedGroup, len(cachedGroups))
 	for i, g := range cachedGroups {
 		items[i] = g.item
+		groupByName[g.item.Group] = g
 	}
 
-	var overallTotal, overallSuccess int64
-	var overallWeightedLatency float64
-	var overallLatencyWeight int64
+	var overallTotal, overallSuccess, overallLatencySum, overallLatencyCount int64
 	overallTimelineSlots := make([]publicTimelineAccumulator, timelineSlotsCount)
 
 	for _, chID := range matchedChannelIDs {
-		s := summaries[chID]
-		overallTotal += s.TotalRequests
-		overallSuccess += s.SuccessCount
-		if s.TotalRequests > 0 && s.AvgLatencyMs > 0 {
-			overallWeightedLatency += float64(s.AvgLatencyMs) * float64(s.TotalRequests)
-			overallLatencyWeight += s.TotalRequests
+		m, ok := channelMetrics[chID]
+		if !ok || m.TotalRequests <= 0 {
+			continue
 		}
-		accumulateChannelTimeline(overallTimelineSlots, slotTimestamps, s.Timeline, windowStart, windowEnd)
+		overallTotal += m.TotalRequests
+		overallSuccess += m.SuccessCount
+		overallLatencySum += m.TotalLatencyMs
+		overallLatencyCount += m.LatencyCount
+		accumulatePublicChannelSlots(overallTimelineSlots, m.Slots)
 	}
 
 	overallStatus := channelhealth.StatusHealthy
@@ -624,90 +735,86 @@ func computePublicGroupHealthSnapshot(spec channelhealth.WindowSpec, loc *time.L
 		overallRate = float64(overallSuccess) / float64(overallTotal)
 		overallPercent = math.Round(overallRate*10000) / 100
 		overallStatus = channelhealth.ClassifyHealthStatus(overallTotal, overallSuccess)
-		if overallLatencyWeight > 0 {
-			overallAvgLatency = math.Round((overallWeightedLatency/float64(overallLatencyWeight))*10) / 10
+		if overallLatencyCount > 0 {
+			overallAvgLatency = math.Round((float64(overallLatencySum)/float64(overallLatencyCount))*10) / 10
 		}
 	}
 
-	entry := &publicGroupHealthCacheEntry{
-		window:         spec.Name,
-		windowStart:    windowStart,
-		windowEnd:      windowEnd,
-		windowSeconds:  windowSeconds,
-		bucketSeconds:  displayBucketSeconds,
-		generatedAt:    now.Unix(),
-		slotTimestamps: slotTimestamps,
-		groups:         cachedGroups,
-		channelSummary: summaries,
-		defaultResponse: PublicGroupHealthSummaryResponse{
-			Window:                    spec.Name,
-			WindowStart:               windowStart,
-			WindowEnd:                 windowEnd,
-			WindowSeconds:             windowSeconds,
-			BucketSeconds:             displayBucketSeconds,
-			GeneratedAt:               now.Unix(),
-			OverallStatus:             overallStatus,
-			OverallSuccessRate:        math.Round(overallRate*1000000) / 1000000,
-			OverallSuccessRatePercent: overallPercent,
-			OverallAvgLatencyMs:       overallAvgLatency,
-			TotalGroups:               len(items),
-			HealthyGroups:             healthyGroups,
-			DegradedGroups:            degradedGroups,
-			UnhealthyGroups:           unhealthyGroups,
-			OverallTimeline:           buildPublicHealthTimeline(slotTimestamps, overallTimelineSlots),
-			Groups:                    items,
-		},
-		expiresAt: time.Now().Add(publicGroupHealthCacheTTL),
+	defaultResponse := PublicGroupHealthSummaryResponse{
+		Window:                    spec.Name,
+		WindowStart:               windowStart,
+		WindowEnd:                 windowEnd,
+		WindowSeconds:             windowSeconds,
+		BucketSeconds:             displayBucketSeconds,
+		GeneratedAt:               now.Unix(),
+		OverallStatus:             overallStatus,
+		OverallSuccessRate:        math.Round(overallRate*1000000) / 1000000,
+		OverallSuccessRatePercent: overallPercent,
+		OverallAvgLatencyMs:       overallAvgLatency,
+		TotalGroups:               len(items),
+		HealthyGroups:             healthyGroups,
+		DegradedGroups:            degradedGroups,
+		UnhealthyGroups:           unhealthyGroups,
+		OverallTimeline:           buildPublicHealthTimeline(slotTimestamps, overallTimelineSlots),
+		Groups:                    items,
 	}
-	return entry, nil
+
+	defaultJSON, err := common.Marshal(gin.H{
+		"success": true,
+		"data":    defaultResponse,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(defaultJSON)
+	defaultETag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+
+	return &publicGroupHealthCacheEntry{
+		window:          spec.Name,
+		windowStart:     windowStart,
+		windowEnd:       windowEnd,
+		windowSeconds:   windowSeconds,
+		bucketSeconds:   displayBucketSeconds,
+		generatedAt:     now.Unix(),
+		slotTimestamps:  slotTimestamps,
+		groups:          cachedGroups,
+		groupByName:     groupByName,
+		channelMetrics:  channelMetrics,
+		defaultResponse: defaultResponse,
+		defaultJSON:     defaultJSON,
+		defaultETag:     defaultETag,
+		expiresAt:       now.Add(publicGroupHealthWindowTTL(spec.Name)),
+	}, nil
 }
 
-func loadPublicGroupHealthSnapshot(cacheKey string, spec channelhealth.WindowSpec, loc *time.Location) (*publicGroupHealthCacheEntry, error) {
+func loadPublicGroupHealthSnapshot(cacheKey string, spec channelhealth.WindowSpec, _ *time.Location) (*publicGroupHealthCacheEntry, error) {
 	now := time.Now()
-	publicGroupHealthCacheMu.RLock()
-	if cached, ok := publicGroupHealthCache[cacheKey]; ok && now.Before(cached.expiresAt) {
-		publicGroupHealthCacheMu.RUnlock()
-		return cached, nil
+	if bundle := publicGroupHealthStore.Load(); bundle != nil {
+		if cached := bundle.entries[cacheKey]; cached != nil {
+			// When the background snapshot worker is running, always serve the
+			// latest atomic snapshot with zero locks and zero request-driven
+			// recomputation.
+			if publicGroupHealthWorkerRunning.Load() || now.Before(cached.expiresAt) {
+				return cached, nil
+			}
+		}
 	}
-	publicGroupHealthCacheMu.RUnlock()
 
 	val, err, _ := publicGroupHealthFlight.Do(cacheKey, func() (any, error) {
 		checkNow := time.Now()
-		publicGroupHealthCacheMu.RLock()
-		if cached, ok := publicGroupHealthCache[cacheKey]; ok && checkNow.Before(cached.expiresAt) {
-			publicGroupHealthCacheMu.RUnlock()
-			return cached, nil
+		if bundle := publicGroupHealthStore.Load(); bundle != nil {
+			if cached := bundle.entries[cacheKey]; cached != nil && (publicGroupHealthWorkerRunning.Load() || checkNow.Before(cached.expiresAt)) {
+				return cached, nil
+			}
 		}
-		publicGroupHealthCacheMu.RUnlock()
 
-		entry, err := computePublicGroupHealthSnapshot(spec, loc)
+		entry, err := computePublicGroupHealthSnapshot(spec)
 		if err != nil {
 			return nil, err
 		}
-
-		publicGroupHealthCacheMu.Lock()
-		if len(publicGroupHealthCache) >= maxPublicGroupHealthCacheEntries {
-			for k, v := range publicGroupHealthCache {
-				if !checkNow.Before(v.expiresAt) {
-					delete(publicGroupHealthCache, k)
-				}
-			}
-			if len(publicGroupHealthCache) >= maxPublicGroupHealthCacheEntries {
-				var oldestKey string
-				var oldestExp time.Time
-				for k, v := range publicGroupHealthCache {
-					if oldestKey == "" || v.expiresAt.Before(oldestExp) {
-						oldestKey = k
-						oldestExp = v.expiresAt
-					}
-				}
-				if oldestKey != "" {
-					delete(publicGroupHealthCache, oldestKey)
-				}
-			}
-		}
-		publicGroupHealthCache[cacheKey] = entry
-		publicGroupHealthCacheMu.Unlock()
+		publishPublicGroupHealthEntries(map[string]*publicGroupHealthCacheEntry{
+			cacheKey: entry,
+		})
 		return entry, nil
 	})
 	if err != nil {
@@ -716,12 +823,13 @@ func loadPublicGroupHealthSnapshot(cacheKey string, spec channelhealth.WindowSpe
 	return val.(*publicGroupHealthCacheEntry), nil
 }
 
-// GetPublicGroupHealthSummary exposes a cached, sanitized group-level success
-// rate overview suitable for public status pages and monitoring probes.
-// Only publicly usable groups are included; internal channel names, IDs,
-// channel counts, raw traffic volumes, and upstream error details are omitted.
+// GetPublicGroupHealthSummary exposes a precomputed, lock-free, sanitized
+// group-level success rate overview suitable for public status pages and
+// monitoring probes. Requests never trigger database log backfills, and public
+// responses emit short-lived CDN Cache-Control + ETag headers.
 func GetPublicGroupHealthSummary(c *gin.Context) {
-	if middleware.IsHeaderNavPublic("status") {
+	isPublic := middleware.IsHeaderNavPublic("status")
+	if isPublic {
 		c.Header("Access-Control-Allow-Origin", "*")
 	}
 
@@ -756,6 +864,28 @@ func GetPublicGroupHealthSummary(c *gin.Context) {
 	if err != nil {
 		common.SysError(common.LogText("failed to load public group health summary: %v", err))
 		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Service status temporarily unavailable"))
+		return
+	}
+
+	// Reject unknown/random group query parameters to prevent CDN cache busting
+	// and unauthenticated group enumeration probes.
+	for name := range filterGroups {
+		if _, exists := entry.groupByName[name]; !exists {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+			return
+		}
+	}
+
+	c.Header("Cache-Control", publicGroupHealthCacheControl(spec.Name, isPublic))
+	c.Header("Vary", "Accept-Encoding")
+
+	if len(filterGroups) == 0 {
+		c.Header("ETag", entry.defaultETag)
+		if ifNoneMatchMatches(c.GetHeader("If-None-Match"), entry.defaultETag) {
+			c.Status(http.StatusNotModified)
+			return
+		}
+		c.Data(http.StatusOK, "application/json; charset=utf-8", entry.defaultJSON)
 		return
 	}
 
