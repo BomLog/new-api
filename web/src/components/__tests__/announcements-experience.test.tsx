@@ -32,7 +32,13 @@ import {
 import { NotificationPopover } from '@/components/notification-popover'
 import { SystemNoticeDialog } from '@/components/system-notice-dialog'
 import { AnnouncementsPanel } from '@/features/dashboard/components/overview/announcements-panel'
-import { extractAnnouncementPreview } from '@/lib/announcement'
+import {
+  extractAnnouncementPreview,
+  mergeAnnouncementsWithLegacyNotice,
+  partitionAnnouncementsForDisplay,
+  sanitizeAnnouncementLink,
+  sortAnnouncementsForDisplay,
+} from '@/lib/announcement'
 import { useNotificationStore } from '@/stores/notification-store'
 
 const mockGetNotice = vi.fn()
@@ -61,7 +67,7 @@ function renderWithQuery(ui: React.ReactElement) {
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
-describe('announcements and system notice experience', () => {
+describe('unified announcements experience (pinned + past)', () => {
   const originalGetAnimations = Element.prototype.getAnimations
 
   beforeAll(() => {
@@ -95,9 +101,48 @@ describe('announcements and system notice experience', () => {
 
     expect(result.headline).toBe('Maintenance Status Page')
     expect(result.summary).toBe('Please check v2 updates soon.')
+
+    const withExplicitTitle = extractAnnouncementPreview(
+      'Line one details\nLine two details',
+      120,
+      'Official Release v2.5'
+    )
+    expect(withExplicitTitle.headline).toBe('Official Release v2.5')
+    expect(withExplicitTitle.summary).toBe('Line one details Line two details')
   })
 
-  test('SystemNoticeDialog auto-opens for unread notice and supports Close Today without clearing unread state', async () => {
+  test('sanitizeAnnouncementLink and partitionAnnouncementsForDisplay split pinned and past items safely', () => {
+    expect(sanitizeAnnouncementLink('/status')).toEqual({
+      href: '/status',
+      isExternal: false,
+    })
+    expect(sanitizeAnnouncementLink('https://docs.example.com/guide')).toEqual({
+      href: 'https://docs.example.com/guide',
+      isExternal: true,
+    })
+    expect(sanitizeAnnouncementLink('javascript:alert(1)')).toBeNull()
+    expect(sanitizeAnnouncementLink('//evil.example.com')).toBeNull()
+
+    const items = [
+      { id: 1, content: 'Newer normal', publishDate: '2026-12-28T10:00:00Z' },
+      {
+        id: 2,
+        content: 'Older pinned',
+        publishDate: '2026-12-20T10:00:00Z',
+        pinned: true,
+      },
+    ]
+    const sorted = sortAnnouncementsForDisplay(items)
+    expect(sorted.map((x) => x.id)).toEqual([2, 1])
+
+    const merged = mergeAnnouncementsWithLegacyNotice(items, 'Legacy notice')
+    const partitioned = partitionAnnouncementsForDisplay(merged)
+    expect(partitioned.pinned).toHaveLength(2)
+    expect(partitioned.past).toHaveLength(1)
+    expect(partitioned.past[0].id).toBe(1)
+  })
+
+  test('SystemNoticeDialog renders unified Pinned and Past sections without tabs and supports Close Today', async () => {
     const user = userEvent.setup()
     mockGetNotice.mockResolvedValue({
       success: true,
@@ -121,11 +166,13 @@ describe('announcements and system notice experience', () => {
     const { rerender } = renderWithQuery(<SystemNoticeDialog />)
 
     const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByRole('tablist')).not.toBeInTheDocument()
+    expect(within(dialog).getByText('Pinned Announcements')).toBeVisible()
+    expect(within(dialog).getByText('Past Announcements')).toBeVisible()
     expect(
       within(dialog).getByText('Scheduled maintenance tonight at 23:00.')
     ).toBeVisible()
-    expect(within(dialog).getByRole('tab', { name: /Notice/i })).toBeVisible()
-    expect(within(dialog).getByRole('tab', { name: /Timeline/i })).toBeVisible()
+    expect(within(dialog).getByText('Provider latency notice')).toBeVisible()
 
     await user.click(
       within(dialog).getByRole('button', { name: 'Close Today' })
@@ -149,7 +196,7 @@ describe('announcements and system notice experience', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  test('SystemNoticeDialog marks notice and announcements read when clicking Got it', async () => {
+  test('SystemNoticeDialog marks legacy notice and announcements read when clicking Got it', async () => {
     const user = userEvent.setup()
     mockGetNotice.mockResolvedValue({
       success: true,
@@ -186,7 +233,7 @@ describe('announcements and system notice experience', () => {
     )
   })
 
-  test('NotificationPopover shows per-tab unread counts, type badges and triggers mark all as read', async () => {
+  test('NotificationPopover displays unified Pinned and Past sections and triggers mark all as read', async () => {
     const user = userEvent.setup()
     const onMarkAllRead = vi.fn()
 
@@ -194,21 +241,24 @@ describe('announcements and system notice experience', () => {
       <NotificationPopover
         open
         onOpenChange={vi.fn()}
-        unreadCount={3}
-        unreadNoticeCount={1}
-        unreadAnnouncementsCount={2}
-        activeTab='announcements'
-        onTabChange={vi.fn()}
+        unreadCount={2}
         onMarkAllRead={onMarkAllRead}
-        isAnnouncementUnread={(item) => item.id === 1}
-        notice='Important notice'
+        isAnnouncementUnread={(item) => item.id === 1 || item.id === 2}
         announcements={[
           {
             id: 1,
             type: 'ongoing',
+            title: 'Core Gateway Upgrade',
             content: 'API upgrade in progress',
             extra: 'Estimated 10 minutes',
             publishDate: '2026-12-21T12:00:00Z',
+            pinned: true,
+          },
+          {
+            id: 2,
+            type: 'success',
+            content: 'Previous capacity expansion finished',
+            publishDate: '2026-12-19T12:00:00Z',
           },
         ]}
         loading={false}
@@ -217,21 +267,23 @@ describe('announcements and system notice experience', () => {
 
     expect(
       screen.getByRole('button', { name: 'Notifications' })
-    ).toHaveTextContent('3')
-    expect(screen.getByRole('tab', { name: /Notice/i })).toHaveTextContent('1')
-    expect(screen.getByRole('tab', { name: /Timeline/i })).toHaveTextContent(
-      '2'
-    )
+    ).toHaveTextContent('2')
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+    expect(screen.getByText('Pinned Announcements')).toBeInTheDocument()
+    expect(screen.getByText('Past Announcements')).toBeInTheDocument()
     expect(screen.getByText('Ongoing')).toBeInTheDocument()
-    expect(screen.getByText('New')).toBeInTheDocument()
+    expect(screen.getByText('Core Gateway Upgrade')).toBeInTheDocument()
     expect(screen.getByText('API upgrade in progress')).toBeInTheDocument()
     expect(screen.getByText('Estimated 10 minutes')).toBeInTheDocument()
+    expect(
+      screen.getByText('Previous capacity expansion finished')
+    ).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Mark all as read' }))
     expect(onMarkAllRead).toHaveBeenCalledTimes(1)
   })
 
-  test('AnnouncementsPanel tracks unread count, marks read on click and navigates between announcements in details modal', async () => {
+  test('AnnouncementsPanel groups pinned and past sections, marks read on click and navigates in details modal', async () => {
     const user = userEvent.setup()
     mockUseStatus.mockReturnValue({
       loading: false,
@@ -240,8 +292,11 @@ describe('announcements and system notice experience', () => {
         announcements: [
           {
             id: 11,
+            title: 'First announcement headline',
             type: 'warning',
-            content: 'First announcement headline\nFirst announcement details',
+            pinned: true,
+            link: '/status',
+            content: 'First announcement details',
             extra: 'Watch status page',
             publishDate: '2026-12-21T12:00:00Z',
           },
@@ -257,7 +312,9 @@ describe('announcements and system notice experience', () => {
 
     render(<AnnouncementsPanel />)
 
-    expect(screen.getByText('2')).toBeVisible()
+    expect(screen.getByText('Pinned Announcements')).toBeVisible()
+    expect(screen.getByText('Past Announcements')).toBeVisible()
+    expect(screen.getByText('Pinned')).toBeVisible()
     expect(
       screen.getByRole('button', { name: 'Mark all as read' })
     ).toBeVisible()
@@ -270,6 +327,9 @@ describe('announcements and system notice experience', () => {
     expect(within(dialog).getByText('Warning')).toBeVisible()
     expect(within(dialog).getByText('1 / 2')).toBeVisible()
     expect(within(dialog).getByText('Watch status page')).toBeVisible()
+    expect(
+      within(dialog).getByRole('link', { name: /View Link/i })
+    ).toHaveAttribute('href', '/status')
     expect(useNotificationStore.getState().readAnnouncementKeys).toContain(
       'id:11'
     )
@@ -282,5 +342,48 @@ describe('announcements and system notice experience', () => {
     expect(useNotificationStore.getState().readAnnouncementKeys).toContain(
       'id:12'
     )
+  })
+
+  test('AnnouncementsPanel unread filter narrows visible items to unread entries only', async () => {
+    const user = userEvent.setup()
+    useNotificationStore.setState({
+      lastReadNotice: '',
+      readAnnouncementKeys: ['id:31'],
+      closedUntilDate: null,
+    })
+    mockUseStatus.mockReturnValue({
+      loading: false,
+      status: {
+        announcements_enabled: true,
+        announcements: [
+          {
+            id: 31,
+            title: 'Already Read Item',
+            content: 'Old update',
+            publishDate: '2026-12-22T10:00:00Z',
+          },
+          {
+            id: 32,
+            title: 'Fresh Unread Item',
+            content: 'New update',
+            publishDate: '2026-12-23T10:00:00Z',
+          },
+        ],
+      },
+    })
+
+    render(<AnnouncementsPanel />)
+    expect(screen.getByText('Already Read Item')).toBeVisible()
+    expect(screen.getByText('Fresh Unread Item')).toBeVisible()
+
+    const filterGroup = screen.getByRole('group', {
+      name: 'Filter announcements',
+    })
+    await user.click(
+      within(filterGroup).getByRole('button', { name: 'Unread' })
+    )
+
+    expect(screen.queryByText('Already Read Item')).not.toBeInTheDocument()
+    expect(screen.getByText('Fresh Unread Item')).toBeVisible()
   })
 })

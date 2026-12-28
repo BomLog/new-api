@@ -30,6 +30,7 @@ export interface AnnouncementRecord {
   extra?: string
   publishDate?: string | Date
   link?: string
+  pinned?: boolean
 }
 
 export interface AnnouncementTypeMeta {
@@ -38,6 +39,8 @@ export interface AnnouncementTypeMeta {
   badgeVariant: StatusVariant
   badgeClassName: string
   dotClassName: string
+  accentBarClassName: string
+  bannerClassName: string
 }
 
 const ANNOUNCEMENT_TYPE_META: Record<AnnouncementType, AnnouncementTypeMeta> = {
@@ -47,6 +50,8 @@ const ANNOUNCEMENT_TYPE_META: Record<AnnouncementType, AnnouncementTypeMeta> = {
     badgeVariant: 'neutral',
     badgeClassName: 'border-border/70 bg-muted/50',
     dotClassName: ANNOUNCEMENT_TYPE_COLORS.default,
+    accentBarClassName: 'bg-slate-400 dark:bg-slate-500',
+    bannerClassName: 'border-border/70 bg-muted/35',
   },
   ongoing: {
     type: 'ongoing',
@@ -54,6 +59,9 @@ const ANNOUNCEMENT_TYPE_META: Record<AnnouncementType, AnnouncementTypeMeta> = {
     badgeVariant: 'info',
     badgeClassName: 'border-info/30 bg-info/10',
     dotClassName: ANNOUNCEMENT_TYPE_COLORS.ongoing,
+    accentBarClassName: 'bg-sky-500',
+    bannerClassName:
+      'border-sky-500/25 bg-gradient-to-br from-sky-500/[0.09] via-sky-500/[0.03] to-transparent',
   },
   success: {
     type: 'success',
@@ -61,6 +69,9 @@ const ANNOUNCEMENT_TYPE_META: Record<AnnouncementType, AnnouncementTypeMeta> = {
     badgeVariant: 'success',
     badgeClassName: 'border-success/30 bg-success/10',
     dotClassName: ANNOUNCEMENT_TYPE_COLORS.success,
+    accentBarClassName: 'bg-emerald-500',
+    bannerClassName:
+      'border-emerald-500/25 bg-gradient-to-br from-emerald-500/[0.09] via-emerald-500/[0.03] to-transparent',
   },
   warning: {
     type: 'warning',
@@ -68,6 +79,9 @@ const ANNOUNCEMENT_TYPE_META: Record<AnnouncementType, AnnouncementTypeMeta> = {
     badgeVariant: 'warning',
     badgeClassName: 'border-warning/30 bg-warning/10',
     dotClassName: ANNOUNCEMENT_TYPE_COLORS.warning,
+    accentBarClassName: 'bg-amber-500',
+    bannerClassName:
+      'border-amber-500/25 bg-gradient-to-br from-amber-500/[0.1] via-amber-500/[0.03] to-transparent',
   },
   error: {
     type: 'error',
@@ -75,6 +89,9 @@ const ANNOUNCEMENT_TYPE_META: Record<AnnouncementType, AnnouncementTypeMeta> = {
     badgeVariant: 'danger',
     badgeClassName: 'border-destructive/30 bg-destructive/10',
     dotClassName: ANNOUNCEMENT_TYPE_COLORS.error,
+    accentBarClassName: 'bg-rose-500',
+    bannerClassName:
+      'border-rose-500/25 bg-gradient-to-br from-rose-500/[0.1] via-rose-500/[0.03] to-transparent',
   },
 }
 
@@ -191,16 +208,145 @@ function stripRichSyntax(text: string): string {
     .replaceAll(/[*_~]/g, '')
 }
 
+export function sanitizeAnnouncementLink(
+  raw?: string
+): { href: string; isExternal: boolean } | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (
+    trimmed.startsWith('/') &&
+    !trimmed.startsWith('//') &&
+    !trimmed.startsWith('/\\')
+  ) {
+    return { href: trimmed, isExternal: false }
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return { href: parsed.toString(), isExternal: true }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+export interface PartitionedAnnouncements<T extends AnnouncementRecord> {
+  pinned: T[]
+  past: T[]
+  all: T[]
+}
+
+const LEGACY_NOTICE_KEY_PREFIX = 'legacy-notice:'
+
+export function isLegacyNoticeAnnouncement(
+  item: AnnouncementRecord | null | undefined
+): boolean {
+  if (!item || typeof item.id !== 'string') {
+    return false
+  }
+  return item.id.startsWith(LEGACY_NOTICE_KEY_PREFIX)
+}
+
+export function mergeAnnouncementsWithLegacyNotice(
+  items: readonly AnnouncementRecord[],
+  legacyNotice?: string | null
+): AnnouncementRecord[] {
+  const trimmedNotice = (legacyNotice ?? '').trim()
+  if (!trimmedNotice) {
+    return [...items]
+  }
+  const alreadyPresent = items.some(
+    (item) => (item.content ?? '').trim() === trimmedNotice
+  )
+  if (alreadyPresent) {
+    return [...items]
+  }
+  const noticeRecord: AnnouncementRecord = {
+    id: `${LEGACY_NOTICE_KEY_PREFIX}${hashString(trimmedNotice)}`,
+    type: 'warning',
+    content: trimmedNotice,
+    pinned: true,
+  }
+  return [noticeRecord, ...items]
+}
+
+export function sortAnnouncementsForDisplay<T extends AnnouncementRecord>(
+  items: readonly T[]
+): T[] {
+  return [...items].sort((a, b) => {
+    const pinA = Boolean(a.pinned)
+    const pinB = Boolean(b.pinned)
+    if (pinA !== pinB) {
+      return pinA ? -1 : 1
+    }
+    const legacyA = isLegacyNoticeAnnouncement(a)
+    const legacyB = isLegacyNoticeAnnouncement(b)
+    if (legacyA !== legacyB) {
+      return legacyA ? -1 : 1
+    }
+    const timeA = a.publishDate ? new Date(a.publishDate).getTime() : 0
+    const timeB = b.publishDate ? new Date(b.publishDate).getTime() : 0
+    const safeA = Number.isNaN(timeA) ? 0 : timeA
+    const safeB = Number.isNaN(timeB) ? 0 : timeB
+    return safeB - safeA
+  })
+}
+
+export function partitionAnnouncementsForDisplay<T extends AnnouncementRecord>(
+  items: readonly T[]
+): PartitionedAnnouncements<T> {
+  const sorted = sortAnnouncementsForDisplay(items)
+  const pinned: T[] = []
+  const past: T[] = []
+  for (const item of sorted) {
+    if (item.pinned) {
+      pinned.push(item)
+    } else {
+      past.push(item)
+    }
+  }
+  return {
+    pinned,
+    past,
+    all: [...pinned, ...past],
+  }
+}
+
 export function extractAnnouncementPreview(
   content?: string,
-  maxLength = 120
+  maxLength = 120,
+  explicitTitle?: string
 ): { headline: string; summary: string } {
-  if (!content) return { headline: '', summary: '' }
+  const cleanTitle = (explicitTitle ?? '').trim()
+  if (!content) {
+    return {
+      headline:
+        cleanTitle.length > maxLength
+          ? `${cleanTitle.slice(0, maxLength).trimEnd()}...`
+          : cleanTitle,
+      summary: '',
+    }
+  }
 
   const lines = stripRichSyntax(content)
     .split(/\r?\n/)
     .map((line) => line.replaceAll(/\s+/g, ' ').trim())
     .filter(Boolean)
+
+  if (cleanTitle) {
+    const headline =
+      cleanTitle.length > maxLength
+        ? `${cleanTitle.slice(0, maxLength).trimEnd()}...`
+        : cleanTitle
+    const fullText = lines.join(' ').trim()
+    const summary =
+      fullText.length > maxLength
+        ? `${fullText.slice(0, maxLength).trimEnd()}...`
+        : fullText
+    return { headline, summary }
+  }
 
   if (lines.length === 0) {
     return { headline: '', summary: '' }

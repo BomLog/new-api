@@ -309,15 +309,8 @@ export function PublicHeader(props: PublicHeaderProps) {
                   open={isDesktop && notifications.popoverOpen}
                   onOpenChange={notifications.setPopoverOpen}
                   unreadCount={notifications.unreadCount}
-                  unreadNoticeCount={notifications.unreadNoticeCount}
-                  unreadAnnouncementsCount={
-                    notifications.unreadAnnouncementsCount
-                  }
-                  activeTab={notifications.activeTab}
-                  onTabChange={notifications.setActiveTab}
                   onMarkAllRead={notifications.markAllRead}
                   isAnnouncementUnread={notifications.isAnnouncementUnread}
-                  notice={notifications.notice}
                   announcements={notifications.announcements}
                   loading={notifications.loading}
                 />
@@ -338,15 +331,8 @@ export function PublicHeader(props: PublicHeaderProps) {
                   open={!isDesktop && notifications.popoverOpen}
                   onOpenChange={notifications.setPopoverOpen}
                   unreadCount={notifications.unreadCount}
-                  unreadNoticeCount={notifications.unreadNoticeCount}
-                  unreadAnnouncementsCount={
-                    notifications.unreadAnnouncementsCount
-                  }
-                  activeTab={notifications.activeTab}
-                  onTabChange={notifications.setActiveTab}
                   onMarkAllRead={notifications.markAllRead}
                   isAnnouncementUnread={notifications.isAnnouncementUnread}
-                  notice={notifications.notice}
                   announcements={notifications.announcements}
                   loading={notifications.loading}
                 />

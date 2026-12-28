@@ -510,3 +510,77 @@ func TestStoreHistoricalBackfillSingleflightDeduplicatesConcurrentCallers(t *tes
 	}
 	assert.LessOrEqual(t, queryCount.Load(), int64(3), "12 concurrent cold-start callers must share a single backfill pass")
 }
+
+func TestHistoricalSQLBuildersAndKeysetPagination(t *testing.T) {
+	mysqlSel, mysqlGrp := buildHistoricalConsumeSelectAndGroup(common.DatabaseTypeMySQL, minuteBucketSeconds)
+	assert.Contains(t, mysqlSel, "CAST((created_at DIV 60) * 60 AS SIGNED)")
+	assert.Contains(t, mysqlSel, "AS SIGNED) AS sum_use_time")
+	assert.Equal(t, "channel_id, model_name, bucket_ts", mysqlGrp)
+	assert.Equal(t, "`type`", quoteLogColumn(common.DatabaseTypeMySQL, "type"))
+
+	sqliteSel, sqliteGrp := buildHistoricalConsumeSelectAndGroup(common.DatabaseTypeSQLite, fiveMinuteBucketSeconds)
+	assert.Contains(t, sqliteSel, "CAST(created_at AS INTEGER) % 300")
+	assert.Contains(t, sqliteSel, "AS INTEGER) AS sum_use_time")
+	assert.Equal(t, "channel_id, model_name, bucket_ts", sqliteGrp)
+	assert.Equal(t, "`other`", quoteLogColumn(common.DatabaseTypeSQLite, "other"))
+
+	pgSel, pgGrp := buildHistoricalConsumeSelectAndGroup(common.DatabaseTypePostgreSQL, hourBucketSeconds)
+	assert.Contains(t, pgSel, "(created_at - MOD(created_at, 3600))::bigint")
+	assert.Equal(t, "channel_id, model_name, (created_at - MOD(created_at, 3600))", pgGrp)
+	assert.Equal(t, `"type"`, quoteLogColumn(common.DatabaseTypePostgreSQL, "type"))
+
+	chSel, chGrp := buildHistoricalConsumeSelectAndGroup(common.DatabaseTypeClickHouse, minuteBucketSeconds)
+	assert.Contains(t, chSel, "toInt64(intDiv(created_at, 60) * 60)")
+	assert.Equal(t, "channel_id, model_name, bucket_ts", chGrp)
+
+	// Verify keyset pagination across > historicalErrorLogPageSize (2000) error rows
+	// sharing identical timestamps never drops or duplicates records.
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+
+	oldLogDB := model.LOG_DB
+	oldLogType := common.LogDatabaseType()
+	model.LOG_DB = db
+	common.SetLogDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		model.LOG_DB = oldLogDB
+		common.SetLogDatabaseType(oldLogType)
+	})
+
+	processStart := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	sameTs := processStart.Add(-10 * time.Minute).Unix()
+	const totalErrorLogs = 2450
+	batch := make([]model.Log, totalErrorLogs)
+	for i := range totalErrorLogs {
+		batch[i] = model.Log{
+			UserId:    1,
+			ChannelId: 3,
+			Type:      model.LogTypeError,
+			ModelName: "gpt-4o",
+			Content:   "status_code=503 overloaded",
+			Other:     `{"status_code":503,"error_code":"overloaded_error","error_type":"server_error"}`,
+			CreatedAt: sameTs - int64(i%3),
+			RequestId: "err-page",
+		}
+	}
+	require.NoError(t, db.CreateInBatches(&batch, 250).Error)
+
+	now := processStart
+	store := NewStore(func() time.Time { return now })
+	now = processStart.Add(5 * time.Minute)
+
+	report := store.QueryChannelHealth(context.Background(), &model.Channel{
+		Id:     3,
+		Name:   "paged-errors",
+		Status: common.ChannelStatusEnabled,
+		Models: "gpt-4o",
+	}, Window1h, common.RoleRootUser)
+	assert.True(t, report.HasHistoricalBackfill)
+	assert.Equal(t, int64(totalErrorLogs), report.TotalRequests)
+	assert.Equal(t, int64(totalErrorLogs), report.ErrorCount)
+}

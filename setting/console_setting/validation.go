@@ -168,6 +168,32 @@ func GetApiInfo() []map[string]any {
 	return getJSONList(GetConsoleSetting().ApiInfo)
 }
 
+const (
+	MaxAnnouncementTitleChars   = 120
+	MaxAnnouncementContentChars = 2000
+	MaxAnnouncementExtraChars   = 300
+	MaxAnnouncementLinkChars    = 500
+)
+
+func isSafeAnnouncementLink(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") && !strings.HasPrefix(trimmed, `/\`) {
+		return !strings.ContainsAny(trimmed, "\r\n\t")
+	}
+	if !urlRegex.MatchString(trimmed) {
+		return false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	return scheme == "http" || scheme == "https"
+}
+
 func validateAnnouncements(announcementsStr string) error {
 	list, err := parseJSONArray(announcementsStr, "Invalid announcements format: {{error}}")
 	if err != nil {
@@ -181,7 +207,7 @@ func validateAnnouncements(announcementsStr string) error {
 	}
 	for i, ann := range list {
 		content, ok := ann["content"].(string)
-		if !ok || content == "" {
+		if !ok || strings.TrimSpace(content) == "" {
 			return common.NewMessage("Announcement #{{index}} is missing the content field", map[string]any{"index": i + 1})
 		}
 		publishDateAny, exists := ann["publishDate"]
@@ -195,19 +221,36 @@ func validateAnnouncements(announcementsStr string) error {
 		if _, err := time.Parse(time.RFC3339, publishDateStr); err != nil {
 			return common.NewMessage("Announcement #{{index}} has an invalid publish date format", map[string]any{"index": i + 1})
 		}
-		if t, exists := ann["type"]; exists {
-			if typeStr, ok := t.(string); ok {
-				if !validTypes[typeStr] {
-					return common.NewMessage("Announcement #{{index}} has an invalid type value", map[string]any{"index": i + 1})
-				}
+		if t, exists := ann["type"]; exists && t != nil {
+			typeStr, ok := t.(string)
+			if !ok || !validTypes[typeStr] {
+				return common.NewMessage("Announcement #{{index}} has an invalid type value", map[string]any{"index": i + 1})
 			}
 		}
-		if exceedsMaxCharacters(content, 500) {
-			return common.NewMessage("Announcement #{{index}} content cannot exceed 500 characters", map[string]any{"index": i + 1})
+		if titleAny, exists := ann["title"]; exists && titleAny != nil {
+			titleStr, ok := titleAny.(string)
+			if !ok || exceedsMaxCharacters(titleStr, MaxAnnouncementTitleChars) {
+				return common.NewMessage("Announcement #{{index}} title cannot exceed 120 characters", map[string]any{"index": i + 1})
+			}
 		}
-		if extra, exists := ann["extra"]; exists {
-			if extraStr, ok := extra.(string); ok && exceedsMaxCharacters(extraStr, 100) {
-				return common.NewMessage("Announcement #{{index}} note cannot exceed 100 characters", map[string]any{"index": i + 1})
+		if exceedsMaxCharacters(content, MaxAnnouncementContentChars) {
+			return common.NewMessage("Announcement #{{index}} content cannot exceed 2000 characters", map[string]any{"index": i + 1})
+		}
+		if extra, exists := ann["extra"]; exists && extra != nil {
+			extraStr, ok := extra.(string)
+			if !ok || exceedsMaxCharacters(extraStr, MaxAnnouncementExtraChars) {
+				return common.NewMessage("Announcement #{{index}} note cannot exceed 300 characters", map[string]any{"index": i + 1})
+			}
+		}
+		if linkAny, exists := ann["link"]; exists && linkAny != nil {
+			linkStr, ok := linkAny.(string)
+			if !ok || exceedsMaxCharacters(linkStr, MaxAnnouncementLinkChars) || !isSafeAnnouncementLink(linkStr) {
+				return common.NewMessage("Announcement #{{index}} has an invalid link URL", map[string]any{"index": i + 1})
+			}
+		}
+		if pinnedAny, exists := ann["pinned"]; exists && pinnedAny != nil {
+			if _, ok := pinnedAny.(bool); !ok {
+				return common.NewMessage("Announcement #{{index}} has an invalid type value", map[string]any{"index": i + 1})
 			}
 		}
 	}
@@ -252,9 +295,19 @@ func getPublishTime(item map[string]any) time.Time {
 	return time.Time{}
 }
 
+func isPinnedAnnouncement(item map[string]any) bool {
+	pinned, _ := item["pinned"].(bool)
+	return pinned
+}
+
 func GetAnnouncements() []map[string]any {
 	list := getJSONList(GetConsoleSetting().Announcements)
 	sort.SliceStable(list, func(i, j int) bool {
+		pi := isPinnedAnnouncement(list[i])
+		pj := isPinnedAnnouncement(list[j])
+		if pi != pj {
+			return pi
+		}
 		return getPublishTime(list[i]).After(getPublishTime(list[j]))
 	})
 	return list

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestChannelHealthTextTestSchedulingModes(t *testing.T) {
@@ -670,4 +673,257 @@ func TestRunChannelHealthTextTestRejectsOversizedBatch(t *testing.T) {
 	_, err := RunChannelHealthTextTest(context.Background(), cfg, "manual", 1)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, errTextTestBatchTooLarge)
+}
+
+func TestChannelHealthEndToEndDatabaseMatrix(t *testing.T) {
+	type dbTarget struct {
+		name   string
+		dsn    string
+		logDSN string
+	}
+	sqliteFile := filepath.Join(t.TempDir(), "channel_health_matrix.db")
+	targets := []dbTarget{
+		{name: "sqlite_wal"},
+	}
+	mysqlDSN := strings.TrimSpace(os.Getenv("CHANNEL_HEALTH_TEST_MYSQL_DSN"))
+	pgDSN := strings.TrimSpace(os.Getenv("CHANNEL_HEALTH_TEST_POSTGRES_DSN"))
+	if mysqlDSN != "" {
+		targets = append(targets, dbTarget{name: "mysql", dsn: mysqlDSN})
+	}
+	if pgDSN != "" {
+		targets = append(targets, dbTarget{name: "postgres", dsn: pgDSN})
+	}
+	if pgDSN != "" && mysqlDSN != "" {
+		targets = append(targets, dbTarget{
+			name:   "separate_log_db_postgres_main_mysql_log",
+			dsn:    pgDSN,
+			logDSN: mysqlDSN,
+		})
+	}
+
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			prevDB, prevLogDB := model.DB, model.LOG_DB
+			prevMain, prevLog := common.MainDatabaseType(), common.LogDatabaseType()
+			prevMaster, prevSQLite := common.IsMasterNode, common.SQLitePath
+			prevRedis, prevMem := common.RedisEnabled, common.MemoryCacheEnabled
+			prevOptions := common.OptionMap
+			prevUsable := setting.UserUsableGroups2JSONString()
+			prevDSN, hadDSN := os.LookupEnv("SQL_DSN")
+			prevLogDSN, hadLogDSN := os.LookupEnv("LOG_SQL_DSN")
+			prevSkip64, hadSkip64 := os.LookupEnv("SKIP_64BIT_QUOTA_SCHEMA_CHECK")
+
+			t.Cleanup(func() {
+				resetPublicGroupHealthCache()
+				if model.LOG_DB != nil && model.LOG_DB != prevLogDB && model.LOG_DB != model.DB {
+					if sqlDB, err := model.LOG_DB.DB(); err == nil {
+						_ = sqlDB.Close()
+					}
+				}
+				if model.DB != nil && model.DB != prevDB {
+					if sqlDB, err := model.DB.DB(); err == nil {
+						_ = sqlDB.Close()
+					}
+				}
+				model.DB, model.LOG_DB = prevDB, prevLogDB
+				common.SetDatabaseTypes(prevMain, prevLog)
+				common.IsMasterNode = prevMaster
+				common.SQLitePath = prevSQLite
+				common.RedisEnabled, common.MemoryCacheEnabled = prevRedis, prevMem
+				common.OptionMap = prevOptions
+				_ = setting.UpdateUserUsableGroupsByJSONString(prevUsable)
+				if hadDSN {
+					_ = os.Setenv("SQL_DSN", prevDSN)
+				} else {
+					_ = os.Unsetenv("SQL_DSN")
+				}
+				if hadLogDSN {
+					_ = os.Setenv("LOG_SQL_DSN", prevLogDSN)
+				} else {
+					_ = os.Unsetenv("LOG_SQL_DSN")
+				}
+				if hadSkip64 {
+					_ = os.Setenv("SKIP_64BIT_QUOTA_SCHEMA_CHECK", prevSkip64)
+				} else {
+					_ = os.Unsetenv("SKIP_64BIT_QUOTA_SCHEMA_CHECK")
+				}
+			})
+
+			common.IsMasterNode = true
+			common.RedisEnabled, common.MemoryCacheEnabled = false, false
+			common.OptionMap = map[string]string{}
+			_ = os.Setenv("SKIP_64BIT_QUOTA_SCHEMA_CHECK", "true")
+			if target.dsn == "" {
+				_ = os.Unsetenv("SQL_DSN")
+				common.SQLitePath = sqliteFile + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+			} else {
+				_ = os.Setenv("SQL_DSN", target.dsn)
+			}
+			if target.logDSN == "" {
+				_ = os.Unsetenv("LOG_SQL_DSN")
+			} else {
+				_ = os.Setenv("LOG_SQL_DSN", target.logDSN)
+			}
+
+			// 1. Initialize & run full migration twice to verify schema idempotency.
+			require.NoError(t, model.InitDB())
+			require.NoError(t, model.InitLogDB())
+			require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Log{}, &model.Option{}))
+			if model.LOG_DB != model.DB {
+				require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+			}
+
+			var dbVersion string
+			switch common.MainDatabaseType() {
+			case common.DatabaseTypeSQLite:
+				require.NoError(t, model.DB.Raw("SELECT sqlite_version()").Scan(&dbVersion).Error)
+			default:
+				require.NoError(t, model.DB.Raw("SELECT version()").Scan(&dbVersion).Error)
+			}
+			t.Logf("main_db=%s version=%s log_db=%s", common.MainDatabaseType(), dbVersion, common.LogDatabaseType())
+
+			// Clean tables in isolated test DB before seeding.
+			require.NoError(t, model.LOG_DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&model.Log{}).Error)
+			require.NoError(t, model.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&model.Ability{}).Error)
+			require.NoError(t, model.DB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&model.Channel{}).Error)
+
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default Pool","vip":"VIP Pool"}`))
+
+			// 2. Create channel with reserved-word `group` column + abilities.
+			ch := model.Channel{
+				Name:   "Matrix Upstream",
+				Type:   1,
+				Key:    "sk-matrix",
+				Group:  "default,vip",
+				Status: common.ChannelStatusEnabled,
+				Models: "gpt-4o,claude-sonnet-4-5",
+			}
+			require.NoError(t, model.DB.Create(&ch).Error)
+			require.NoError(t, ch.AddAbilities(nil))
+
+			// 3. Seed historical consume logs across 60s, 300s, and 3600s ranges + >2000 error logs.
+			processStart := time.Now().UTC().Truncate(time.Hour)
+			logs := make([]model.Log, 0, 2110)
+			// 30m ago (60s bucket range): 4 consume logs, use_time = 2s each
+			for i := range 4 {
+				logs = append(logs, model.Log{
+					UserId:    1,
+					ChannelId: ch.Id,
+					Type:      model.LogTypeConsume,
+					ModelName: "gpt-4o",
+					UseTime:   2,
+					Group:     "default",
+					CreatedAt: processStart.Add(-30*time.Minute + time.Duration(i)*time.Second).Unix(),
+					RequestId: fmt.Sprintf("m-60s-%d", i),
+				})
+			}
+			// 10h ago (300s bucket range): 3 consume logs, use_time = 4s each
+			for i := range 3 {
+				logs = append(logs, model.Log{
+					UserId:    1,
+					ChannelId: ch.Id,
+					Type:      model.LogTypeConsume,
+					ModelName: "gpt-4o",
+					UseTime:   4,
+					Group:     "vip",
+					CreatedAt: processStart.Add(-10 * time.Hour).Unix(),
+					RequestId: fmt.Sprintf("m-300s-%d", i),
+				})
+			}
+			// 48h ago (3600s bucket range): 2 consume logs, use_time = 0 (zero latency edge case)
+			for i := range 2 {
+				logs = append(logs, model.Log{
+					UserId:    1,
+					ChannelId: ch.Id,
+					Type:      model.LogTypeConsume,
+					ModelName: "claude-sonnet-4-5",
+					UseTime:   0,
+					Group:     "default",
+					CreatedAt: processStart.Add(-48 * time.Hour).Unix(),
+					RequestId: fmt.Sprintf("m-3600s-%d", i),
+				})
+			}
+			// 2050 error logs (> 2000 keyset page size) at identical/adjacent timestamps
+			errTs := processStart.Add(-25 * time.Minute).Unix()
+			for i := range 2050 {
+				logs = append(logs, model.Log{
+					UserId:    1,
+					ChannelId: ch.Id,
+					Type:      model.LogTypeError,
+					ModelName: "gpt-4o",
+					UseTime:   1,
+					Group:     "default",
+					Content:   "status_code=502 upstream bad gateway",
+					Other:     `{"status_code":502,"error_code":"bad_gateway","error_type":"upstream_error"}`,
+					CreatedAt: errTs - int64(i%2),
+					RequestId: fmt.Sprintf("m-err-%d", i),
+				})
+			}
+			require.NoError(t, model.LOG_DB.CreateInBatches(&logs, 250).Error)
+
+			// 4. Verify Store historical backfill across 24h and 7d windows.
+			now := processStart
+			store := channelhealth.NewStore(func() time.Time { return now })
+			now = processStart.Add(5 * time.Minute)
+
+			rep24h := store.QueryChannelHealth(context.Background(), &ch, channelhealth.Window24h, common.RoleRootUser)
+			assert.True(t, rep24h.HasHistoricalBackfill)
+			assert.Equal(t, int64(4+3+2050), rep24h.TotalRequests)
+			assert.Equal(t, int64(7), rep24h.SuccessCount)
+			assert.Equal(t, int64(2050), rep24h.ErrorCount)
+			require.NotEmpty(t, rep24h.ErrorCodes)
+			assert.Equal(t, 502, rep24h.ErrorCodes[0].StatusCode)
+
+			rep7d := store.QueryChannelHealth(context.Background(), &ch, channelhealth.Window7d, common.RoleRootUser)
+			assert.Equal(t, int64(4+3+2+2050), rep7d.TotalRequests)
+			assert.Equal(t, int64(9), rep7d.SuccessCount)
+
+			// 5. Verify model disable/restore (UpdateChannelOtherInfo + abilities table) and options bulk persistence.
+			changed, err := model.DisableChannelModel(ch.Id, "gpt-4o", "matrix test ban", model.ChannelModelBanSourceManual, 0)
+			require.NoError(t, err)
+			assert.True(t, changed)
+
+			var disabledCount int64
+			require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ? AND model = ? AND enabled = ?", ch.Id, "gpt-4o", false).Count(&disabledCount).Error)
+			assert.Equal(t, int64(2), disabledCount) // default + vip
+
+			restored, err := model.EnableChannelModel(ch.Id, "gpt-4o")
+			require.NoError(t, err)
+			assert.True(t, restored)
+
+			var enabledCount int64
+			require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ? AND model = ? AND enabled = ?", ch.Id, "gpt-4o", true).Count(&enabledCount).Error)
+			assert.Equal(t, int64(2), enabledCount)
+
+			textCfg := operation_setting.DefaultChannelHealthTextTestSetting()
+			textCfg.Suites = []operation_setting.ChannelHealthTextTestSuite{
+				{
+					ID:   "bank_matrix",
+					Name: "多数据库题库验证",
+					Cases: []operation_setting.ChannelHealthTextTestCase{
+						{ID: "q1", Title: "Q1", Category: "logic", Weight: 10, Prompt: "1+1=?", ExpectedAnswer: "2", MatchMode: "exact", Enabled: true},
+					},
+				},
+			}
+			require.NoError(t, model.UpdateOptionsBulk(textCfg.ToOptionMap()))
+
+			// 6. Verify controller endpoints reading reserved `group` column (`GetChannelsHealthSummary`, `GetPublicGroupHealthSummary`, `GetChannelHealthTextTestConfig`).
+			resetPublicGroupHealthCache()
+			gin.SetMode(gin.TestMode)
+			r := gin.New()
+			r.GET("/api/channel/health/summary", GetChannelsHealthSummary)
+			r.GET("/api/channel/health/groups", GetPublicGroupHealthSummary)
+			r.GET("/api/channel/health/text-test", GetChannelHealthTextTestConfig)
+
+			for _, path := range []string{
+				"/api/channel/health/summary?window=24h",
+				"/api/channel/health/groups?window=24h",
+				"/api/channel/health/text-test",
+			} {
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				require.Equal(t, http.StatusOK, rec.Code, "path=%s body=%s", path, rec.Body.String())
+			}
+		})
+	}
 }

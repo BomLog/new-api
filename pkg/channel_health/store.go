@@ -33,6 +33,7 @@ const (
 	maxSampleMessageRunes      = 180
 	cleanupIntervalRecords     = 512
 	maxHistoricalErrorLogBatch = 50000
+	historicalErrorLogPageSize = 2000
 	historicalBackfillTimeout  = 20 * time.Second
 	historicalErrorBackoff     = 10 * time.Second
 	otherErrorCodeBucketName   = "other"
@@ -200,6 +201,7 @@ type historicalConsumeAggRow struct {
 }
 
 type historicalErrorLogRow struct {
+	Id        int64  `gorm:"column:id"`
 	ChannelId int    `gorm:"column:channel_id"`
 	ModelName string `gorm:"column:model_name"`
 	UseTime   int    `gorm:"column:use_time"`
@@ -869,6 +871,97 @@ func (s *Store) fetchHistoricalRange(db *gorm.DB, fetchStart, fetchEnd int64) (m
 	return loaded, nil
 }
 
+func resolveLogDatabaseDialect(db *gorm.DB) common.DatabaseType {
+	if db != nil && db.Dialector != nil {
+		switch strings.ToLower(strings.TrimSpace(db.Dialector.Name())) {
+		case "mysql":
+			return common.DatabaseTypeMySQL
+		case "postgres", "postgresql":
+			return common.DatabaseTypePostgreSQL
+		case "sqlite", "sqlite3":
+			return common.DatabaseTypeSQLite
+		case "clickhouse":
+			return common.DatabaseTypeClickHouse
+		}
+	}
+	if t := common.LogDatabaseType(); t != "" {
+		return t
+	}
+	if t := common.MainDatabaseType(); t != "" {
+		return t
+	}
+	return common.DatabaseTypeSQLite
+}
+
+func quoteLogColumn(dialect common.DatabaseType, col string) string {
+	if dialect == common.DatabaseTypePostgreSQL {
+		return `"` + col + `"`
+	}
+	return "`" + col + "`"
+}
+
+func normalizeHistoricalBucketSeconds(bucketSeconds int64) int64 {
+	switch bucketSeconds {
+	case minuteBucketSeconds, fiveMinuteBucketSeconds, hourBucketSeconds:
+		return bucketSeconds
+	default:
+		return hourBucketSeconds
+	}
+}
+
+func buildHistoricalConsumeSelectAndGroup(
+	dialect common.DatabaseType,
+	bucketSeconds int64,
+) (selectClause string, groupClause string) {
+	sec := normalizeHistoricalBucketSeconds(bucketSeconds)
+	switch dialect {
+	case common.DatabaseTypeMySQL:
+		// MySQL >= 5.7.8: integer DIV + CAST(... AS SIGNED) avoids DECIMAL wire
+		// formatting from SUM() and satisfies ONLY_FULL_GROUP_BY via bucket_ts alias.
+		bucketExpr := fmt.Sprintf("CAST((created_at DIV %d) * %d AS SIGNED)", sec, sec)
+		selectClause = "channel_id, model_name, " + bucketExpr + " AS bucket_ts, " +
+			"COUNT(*) AS req_count, " +
+			"CAST(COALESCE(SUM(CASE WHEN use_time > 0 THEN use_time ELSE 0 END), 0) AS SIGNED) AS sum_use_time, " +
+			"CAST(COALESCE(SUM(CASE WHEN use_time > 0 THEN 1 ELSE 0 END), 0) AS SIGNED) AS latency_count, " +
+			"CAST(COALESCE(MAX(created_at), 0) AS SIGNED) AS last_ts"
+		groupClause = "channel_id, model_name, bucket_ts"
+	case common.DatabaseTypePostgreSQL:
+		bucketExpr := fmt.Sprintf("(created_at - MOD(created_at, %d))", sec)
+		selectClause = "channel_id, model_name, " + bucketExpr + "::bigint AS bucket_ts, " +
+			"COUNT(*)::bigint AS req_count, " +
+			"COALESCE(SUM(CASE WHEN use_time > 0 THEN use_time ELSE 0 END), 0)::bigint AS sum_use_time, " +
+			"COALESCE(SUM(CASE WHEN use_time > 0 THEN 1 ELSE 0 END), 0)::bigint AS latency_count, " +
+			"COALESCE(MAX(created_at), 0)::bigint AS last_ts"
+		groupClause = "channel_id, model_name, " + bucketExpr
+	case common.DatabaseTypeClickHouse:
+		bucketExpr := fmt.Sprintf("toInt64(intDiv(created_at, %d) * %d)", sec, sec)
+		selectClause = "channel_id, model_name, " + bucketExpr + " AS bucket_ts, " +
+			"toInt64(COUNT(*)) AS req_count, " +
+			"toInt64(COALESCE(sumIf(use_time, use_time > 0), 0)) AS sum_use_time, " +
+			"toInt64(countIf(use_time > 0)) AS latency_count, " +
+			"toInt64(COALESCE(MAX(created_at), 0)) AS last_ts"
+		groupClause = "channel_id, model_name, bucket_ts"
+	default: // SQLite
+		bucketExpr := fmt.Sprintf("(CAST(created_at AS INTEGER) - (CAST(created_at AS INTEGER) %% %d))", sec)
+		selectClause = "channel_id, model_name, " + bucketExpr + " AS bucket_ts, " +
+			"COUNT(*) AS req_count, " +
+			"CAST(COALESCE(SUM(CASE WHEN use_time > 0 THEN use_time ELSE 0 END), 0) AS INTEGER) AS sum_use_time, " +
+			"CAST(COALESCE(SUM(CASE WHEN use_time > 0 THEN 1 ELSE 0 END), 0) AS INTEGER) AS latency_count, " +
+			"CAST(COALESCE(MAX(created_at), 0) AS INTEGER) AS last_ts"
+		groupClause = "channel_id, model_name, bucket_ts"
+	}
+	return selectClause, groupClause
+}
+
+func nonIndexHijackingPositiveChannelPredicate(dialect common.DatabaseType) string {
+	if dialect == common.DatabaseTypeClickHouse {
+		return "channel_id > 0"
+	}
+	// Prevents MySQL InnoDB and SQLite query planners from choosing idx_logs_channel_id
+	// over idx_created_at_type (created_at, type) on skewed historical log distributions.
+	return "(channel_id + 0) > 0"
+}
+
 func loadHistoricalConsumeAggregates(
 	ctx context.Context,
 	db *gorm.DB,
@@ -876,28 +969,17 @@ func loadHistoricalConsumeAggregates(
 	startTs, endTs, bucketSeconds int64,
 	fillMinute bool,
 ) error {
-	var bucketExpr string
-	switch bucketSeconds {
-	case minuteBucketSeconds:
-		bucketExpr = "created_at - (created_at % 60)"
-	case fiveMinuteBucketSeconds:
-		bucketExpr = "created_at - (created_at % 300)"
-	default:
-		bucketExpr = "created_at - (created_at % 3600)"
-	}
+	dialect := resolveLogDatabaseDialect(db)
+	selectClause, groupClause := buildHistoricalConsumeSelectAndGroup(dialect, bucketSeconds)
+	typeCol := quoteLogColumn(dialect, "type")
+	channelPred := nonIndexHijackingPositiveChannelPredicate(dialect)
 
 	var rows []historicalConsumeAggRow
 	err := db.WithContext(ctx).
 		Table("logs").
-		Select(
-			"channel_id, model_name, "+bucketExpr+" AS bucket_ts, "+
-				"COUNT(*) AS req_count, "+
-				"COALESCE(SUM(CASE WHEN use_time > 0 THEN use_time ELSE 0 END), 0) AS sum_use_time, "+
-				"COALESCE(SUM(CASE WHEN use_time > 0 THEN 1 ELSE 0 END), 0) AS latency_count, "+
-				"MAX(created_at) AS last_ts",
-		).
-		Where("created_at >= ? AND created_at <= ? AND type = ? AND channel_id > 0 AND model_name <> ''", startTs, endTs, model.LogTypeConsume).
-		Group("channel_id, model_name, " + bucketExpr).
+		Select(selectClause).
+		Where("created_at >= ? AND created_at <= ? AND "+typeCol+" = ? AND "+channelPred, startTs, endTs, model.LogTypeConsume).
+		Group(groupClause).
 		Find(&rows).Error
 	if err != nil {
 		return err
@@ -923,29 +1005,12 @@ func loadHistoricalConsumeAggregates(
 	return nil
 }
 
-func loadHistoricalErrorLogs(
-	ctx context.Context,
-	db *gorm.DB,
+func applyHistoricalErrorRows(
 	dst map[int]map[string]*modelSeries,
-	startTs, endTs, minuteCutoff int64,
-) error {
-	rows, err := db.WithContext(ctx).
-		Table("logs").
-		Select("channel_id, model_name, use_time, created_at, content, other").
-		Where("created_at >= ? AND created_at <= ? AND type = ? AND channel_id > 0 AND model_name <> ''", startTs, endTs, model.LogTypeError).
-		Order("created_at DESC").
-		Limit(maxHistoricalErrorLogBatch).
-		Rows()
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var row historicalErrorLogRow
-		if err := db.ScanRows(rows, &row); err != nil {
-			return err
-		}
+	rows []historicalErrorLogRow,
+	minuteCutoff int64,
+) {
+	for _, row := range rows {
 		sample, ok := sampleFromErrorLogRow(row)
 		if !ok {
 			continue
@@ -958,7 +1023,82 @@ func loadHistoricalErrorLogs(
 		hourTs := alignBucket(sample.Timestamp, hourBucketSeconds)
 		ensureBucket(series.hourBuckets, hourTs).add(sample)
 	}
-	return rows.Err()
+}
+
+func loadHistoricalErrorLogs(
+	ctx context.Context,
+	db *gorm.DB,
+	dst map[int]map[string]*modelSeries,
+	startTs, endTs, minuteCutoff int64,
+) error {
+	dialect := resolveLogDatabaseDialect(db)
+	typeCol := quoteLogColumn(dialect, "type")
+	otherCol := quoteLogColumn(dialect, "other")
+	channelPred := nonIndexHijackingPositiveChannelPredicate(dialect)
+
+	if dialect == common.DatabaseTypeClickHouse {
+		var page []historicalErrorLogRow
+		err := db.WithContext(ctx).
+			Table("logs").
+			Select("id, channel_id, model_name, use_time, created_at, content, "+otherCol).
+			Where("created_at >= ? AND created_at <= ? AND "+typeCol+" = ? AND "+channelPred, startTs, endTs, model.LogTypeError).
+			Order("created_at DESC").
+			Limit(maxHistoricalErrorLogBatch).
+			Find(&page).Error
+		if err != nil {
+			return err
+		}
+		applyHistoricalErrorRows(dst, page, minuteCutoff)
+		return nil
+	}
+
+	// Fetch in short keyset pages on (created_at DESC, id DESC) so SQLite/MySQL
+	// connections and WAL read snapshots are released immediately before JSON and
+	// regex parsing.
+	selectCols := "id, channel_id, model_name, use_time, created_at, content, " + otherCol
+	fetched := 0
+	upperTs := endTs
+	var cursorTs, cursorID int64
+	hasCursor := false
+
+	for fetched < maxHistoricalErrorLogBatch {
+		limit := min(historicalErrorLogPageSize, maxHistoricalErrorLogBatch-fetched)
+		query := db.WithContext(ctx).
+			Table("logs").
+			Select(selectCols)
+		if !hasCursor {
+			query = query.Where(
+				"created_at >= ? AND created_at <= ? AND "+typeCol+" = ? AND "+channelPred,
+				startTs, upperTs, model.LogTypeError,
+			)
+		} else {
+			query = query.Where(
+				"created_at >= ? AND created_at <= ? AND "+typeCol+" = ? AND "+channelPred+" AND (created_at < ? OR (created_at = ? AND id < ?))",
+				startTs, upperTs, model.LogTypeError, cursorTs, cursorTs, cursorID,
+			)
+		}
+
+		var page []historicalErrorLogRow
+		if err := query.Order("created_at DESC, id DESC").Limit(limit).Find(&page).Error; err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			break
+		}
+
+		applyHistoricalErrorRows(dst, page, minuteCutoff)
+		fetched += len(page)
+		if len(page) < limit {
+			break
+		}
+
+		last := page[len(page)-1]
+		upperTs = last.CreatedAt
+		cursorTs = last.CreatedAt
+		cursorID = last.Id
+		hasCursor = true
+	}
+	return nil
 }
 
 func sampleFromErrorLogRow(row historicalErrorLogRow) (AttemptSample, bool) {
