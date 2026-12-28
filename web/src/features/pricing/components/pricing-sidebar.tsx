@@ -65,7 +65,7 @@ import {
   getEndpointTypeLabels,
   getQuotaTypeLabels,
 } from '../constants'
-import { getModelQuotaType, parseTags } from '../lib/filters'
+import { filterByGroup, getModelQuotaType, parseTags } from '../lib/filters'
 import {
   formatGroupRatio,
   getGroupRatioBadgeClass,
@@ -718,7 +718,6 @@ export const PricingSidebar = memo(function PricingSidebar(
     const capabilities = new Map<string, number>()
     const contextCounts = { '32k': 0, '128k': 0, '200k': 0, '1m': 0 }
     let hasContextData = false
-    const quotas = { token: 0, request: 0, task: 0 }
     for (const model of props.models) {
       if (model.vendor_name) {
         vendors.set(
@@ -748,8 +747,6 @@ export const PricingSidebar = memo(function PricingSidebar(
         if (ctx >= CONTEXT_LENGTH_THRESHOLDS['200k']) contextCounts['200k']++
         if (ctx >= CONTEXT_LENGTH_THRESHOLDS['1m']) contextCounts['1m']++
       }
-      const quotaType = getModelQuotaType(model)
-      if (quotaType) quotas[quotaType]++
     }
     return {
       vendors,
@@ -759,9 +756,17 @@ export const PricingSidebar = memo(function PricingSidebar(
       capabilities,
       contextCounts,
       hasContextData,
-      quotas,
     }
   }, [props.models])
+  const quotas = useMemo(() => {
+    const models = filterByGroup(props.models, props.groupFilter)
+    const totals = { all: models.length, token: 0, request: 0, task: 0 }
+    for (const model of models) {
+      const type = getModelQuotaType(model, props.groupFilter)
+      if (type) totals[type]++
+    }
+    return totals
+  }, [props.models, props.groupFilter])
   const quotaTypeLabels = getQuotaTypeLabels(t)
   const endpointTypeLabels = getEndpointTypeLabels(t)
   const capabilityLabels = getCapabilityFilterLabels(t)
@@ -842,24 +847,24 @@ export const PricingSidebar = memo(function PricingSidebar(
     {
       value: QUOTA_TYPES.ALL,
       label: quotaTypeLabels[QUOTA_TYPES.ALL],
-      count: props.models.length,
+      count: quotas.all,
     },
     {
       value: QUOTA_TYPES.TOKEN,
       label: quotaTypeLabels[QUOTA_TYPES.TOKEN],
-      count: counts.quotas.token,
+      count: quotas.token,
       dotClass: 'bg-sky-500',
     },
     {
       value: QUOTA_TYPES.REQUEST,
       label: quotaTypeLabels[QUOTA_TYPES.REQUEST],
-      count: counts.quotas.request,
+      count: quotas.request,
       dotClass: 'bg-amber-500',
     },
     {
       value: QUOTA_TYPES.TASK,
       label: quotaTypeLabels[QUOTA_TYPES.TASK],
-      count: counts.quotas.task,
+      count: quotas.task,
       dotClass: 'bg-violet-500',
     },
   ]

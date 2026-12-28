@@ -92,6 +92,7 @@ func CompleteInitialSetup(rootUser *User, selfUseModeEnabled, demoSiteEnabled bo
 		return false, err
 	}
 
+	prevSelfUseMode := operation_setting.SelfUseModeEnabled
 	common.OptionMapRWMutex.Lock()
 	if common.OptionMap != nil {
 		common.OptionMap["SelfUseModeEnabled"] = selfUseStr
@@ -101,5 +102,8 @@ func CompleteInitialSetup(rootUser *User, selfUseModeEnabled, demoSiteEnabled bo
 	operation_setting.SelfUseModeEnabled = selfUseModeEnabled
 	operation_setting.DemoSiteEnabled = demoSiteEnabled
 	constant.Setup = true
+	if prevSelfUseMode != selfUseModeEnabled {
+		InvalidatePricingCache()
+	}
 	return createdRoot, nil
 }

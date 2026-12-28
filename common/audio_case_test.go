@@ -6,6 +6,9 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // minimalWAV builds a valid 16-bit PCM mono WAV with the given number of sample frames.
@@ -108,4 +111,20 @@ func TestGetAudioDurationOGGPageScanAndZeroMetadataRejection(t *testing.T) {
 	if _, err := GetAudioDuration(context.Background(), bytes.NewReader(zeroGranuleOGG), ".ogg"); err == nil {
 		t.Fatal("expected error for 0-granule ogg")
 	}
+}
+
+// An mp3 that ends inside a frame is measured by its complete frames; one with no complete frame is still rejected.
+func TestGetAudioDurationMP3TruncatedTail(t *testing.T) {
+	const bitRate, sampleRate, samplesPerFrame = 128000, 44100, 1152
+	mpeg1Layer3Header := []byte{0xFF, 0xFB, 0x90, 0x00}
+	frame := make([]byte, samplesPerFrame/8*bitRate/sampleRate)
+	copy(frame, mpeg1Layer3Header)
+	partial := len(frame) / 4
+
+	d, err := GetAudioDuration(context.Background(), bytes.NewReader(bytes.Repeat(frame, 11)[:10*len(frame)+partial]), ".mp3")
+	require.NoError(t, err)
+	assert.InDelta(t, 10.0*samplesPerFrame/sampleRate, d, 0.001)
+
+	_, err = GetAudioDuration(context.Background(), bytes.NewReader(frame[:partial]), ".mp3")
+	require.Error(t, err)
 }

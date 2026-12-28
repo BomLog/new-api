@@ -38,6 +38,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import {
   CAPABILITY_PRIORITY_ORDER,
   DEFAULT_TOKEN_UNIT,
+  FILTER_ALL,
   getCapabilityFilterLabels,
 } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
@@ -104,7 +105,10 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const usdExchangeRate = props.usdExchangeRate ?? 1
   const showRechargePrice = props.showRechargePrice ?? false
   // Prices summarise the model-level price when ordinary requests pay it.
-  const model = useMemo(() => withBasePricing(props.model), [props.model])
+  const model = useMemo(
+    () => withBasePricing(props.model, props.selectedGroup),
+    [props.model, props.selectedGroup]
+  )
   const isTokenBased = isTokenBasedModel(model)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const tags = parseTags(props.model.tags)
@@ -161,6 +165,8 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       showRechargePrice,
       priceRate,
       usdExchangeRate,
+      useProviderGroups:
+        !props.selectedGroup || props.selectedGroup === FILTER_ALL,
       groupRatioMultiplier: getDynamicDisplayGroupRatio(
         model,
         props.selectedGroup
@@ -297,7 +303,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   } else if (isUnconfiguredTaskUsage) {
     priceSummary = (
       <span className='text-muted-foreground col-span-full text-xs'>
-        {t('Usage-based billing · price not configured')}
+        {model.price_unavailable
+          ? t('No available price')
+          : t('Usage-based billing · price not configured')}
       </span>
     )
   } else if (isTokenBased) {
@@ -509,7 +517,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           className='border-border/55 bg-muted/30 group-hover:border-primary/20 group-hover:bg-muted/40 dark:bg-muted/20 mt-auto flex min-w-0 flex-col gap-2 rounded-xl border p-3 transition-colors duration-200'
         >
           <div className='flex flex-wrap items-center justify-between gap-1.5'>
-            <ModelBillingModeBadge model={props.model} appearance='caption' />
+            <ModelBillingModeBadge model={model} appearance='caption' />
             {dynamicSummary?.providerCount && (
               <span className='text-muted-foreground text-[11px] break-words'>
                 {t('{{count}} providers', {
