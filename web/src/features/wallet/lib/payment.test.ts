@@ -87,28 +87,63 @@ describe('payment dispatch', () => {
   })
 })
 
-describe('submitPaymentForm URL validation', () => {
-  test('rejects javascript: action URLs without submitting form', () => {
-    const submitSpy = vi
+describe('submitPaymentForm', () => {
+  test('navigates directly when params are empty', () => {
+    const navigate = vi.fn()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const submit = vi
       .spyOn(HTMLFormElement.prototype, 'submit')
       .mockImplementation(() => {})
 
-    submitPaymentForm('javascript:alert(1)', { pid: '1000' })
+    const ok = submitPaymentForm(
+      'https://pay.example.com/pay/submit/202612310001/',
+      {},
+      navigate
+    )
 
-    expect(submitSpy).not.toHaveBeenCalled()
+    expect(ok).toBe(true)
+    expect(navigate).toHaveBeenCalledWith(
+      'https://pay.example.com/pay/submit/202612310001/'
+    )
+    expect(open).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
   })
 
-  test('submits https payment form with noopener noreferrer', () => {
+  test('submits a hidden POST form with noopener noreferrer when params are non-empty', () => {
+    const navigate = vi.fn()
     let submittedRel = ''
-    const submitSpy = vi
+    const submit = vi
       .spyOn(HTMLFormElement.prototype, 'submit')
       .mockImplementation(function (this: HTMLFormElement) {
         submittedRel = this.getAttribute('rel') ?? ''
       })
+    const ok = submitPaymentForm(
+      'https://pay.example.com/submit.php',
+      {
+        pid: '1001',
+        sign: 'md5sig',
+      },
+      navigate
+    )
 
-    submitPaymentForm('https://pay.example.com/submit.php', { pid: '1000' })
-
-    expect(submitSpy).toHaveBeenCalledTimes(1)
+    expect(ok).toBe(true)
+    expect(submit).toHaveBeenCalledTimes(1)
     expect(submittedRel).toBe('noopener noreferrer')
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  test('rejects unsafe redirect protocols without navigating or submitting', () => {
+    const navigate = vi.fn()
+    const submit = vi
+      .spyOn(HTMLFormElement.prototype, 'submit')
+      .mockImplementation(() => {})
+
+    expect(submitPaymentForm('javascript:alert(1)', {}, navigate)).toBe(false)
+    expect(
+      submitPaymentForm('javascript:alert(1)', { pid: '1001' }, navigate)
+    ).toBe(false)
+    expect(submitPaymentForm('   ', {}, navigate)).toBe(false)
+    expect(navigate).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
   })
 })

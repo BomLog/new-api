@@ -56,6 +56,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { getChannels } from '@/features/channels/api'
+import type { Channel } from '@/features/channels/types'
 import { triggerChannelProbe } from '@/features/dashboard/api'
 import { inferVendorPreset } from '@/features/keys/lib/model-vendor-icons'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -269,9 +270,9 @@ export function UptimeKumaSection(props: UptimeKumaSectionProps) {
     staleTime: 60 * 1000,
   })
 
-  const channels = useMemo(() => {
+  const channels = useMemo<Channel[]>(() => {
     const raw = channelsData?.data
-    if (Array.isArray(raw)) return raw
+    if (Array.isArray(raw)) return raw as Channel[]
     return raw?.items ?? []
   }, [channelsData])
 

@@ -212,7 +212,7 @@ function VirtualizedPulseMatrix(props: {
 
 export function ChannelHealthSelector(props: ChannelHealthSelectorProps) {
   const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) ?? 'en'
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] =
     useState<ChannelHealthFleetFilter>('all')

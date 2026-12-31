@@ -223,7 +223,7 @@ function formatUtcOffsetLabel(offsetMinutes: number): string {
 
 export function ModelIqPage() {
   const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) ?? 'en'
   const idPrefix = useId()
   const queryClient = useQueryClient()
 

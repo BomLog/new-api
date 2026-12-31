@@ -321,7 +321,7 @@ function ServiceGroupRow(props: {
 
 export function PublicStatusPage(props: PublicStatusPageProps = {}) {
   const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) ?? 'en'
   const systemName = useSystemConfigStore((state) => state.config.systemName)
   const autoRefreshId = useId()
 

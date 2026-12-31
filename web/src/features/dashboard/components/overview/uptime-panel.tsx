@@ -272,7 +272,7 @@ const MonitorRow = memo(function MonitorRow(props: {
 
 export function UptimePanel() {
   const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) ?? 'en'
   const user = useAuthStore((s) => s.auth.user)
   const isSuperAdmin = (user?.role ?? 0) >= ROLE.SUPER_ADMIN
   const [groups, setGroups] = useState<UptimeGroupResult[]>([])

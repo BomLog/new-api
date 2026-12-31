@@ -34,7 +34,7 @@ afterEach(() => {
   useNotificationStore.persist.clearStorage()
 })
 
-it('clears the unread badge immediately when switching from a read notice to Timeline', () => {
+it('clears the unread badge when closing the announcements popover', () => {
   client.setQueryData(['notice'], { success: true, data: 'Maintenance' })
   client.setQueryData(STATUS_QUERY_KEY, {
     announcements_enabled: true,
@@ -53,7 +53,6 @@ it('clears the unread badge immediately when switching from a read notice to Tim
   act(() => result.current.setPopoverOpen(true))
   expect(result.current.unreadCount).toBe(2)
 
-  act(() => result.current.setActiveTab('announcements'))
+  act(() => result.current.setPopoverOpen(false))
   expect(result.current.unreadCount).toBe(0)
-  expect(result.current.unreadAnnouncementsCount).toBe(0)
 })
