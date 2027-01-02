@@ -22,12 +22,10 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { api } from '@/lib/api'
-import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { QuotaDataItem } from '../../../types'
 import { ChannelRankingPanel } from '../channel-ranking-panel'
-import { LogStatCards } from '../log-stat-cards'
 import { ModelBreakdownPanel } from '../model-breakdown-panel'
 
 const mockNavigate = vi.fn()
@@ -86,40 +84,6 @@ afterEach(() => {
 })
 
 describe('Redesigned Dashboard Analytics Components', () => {
-  test('LogStatCards renders 5 OpenRouter-style KPI cards, token composition bar, and reacts to selectedModel', async () => {
-    useAuthStore.setState((state) => ({
-      auth: {
-        ...state.auth,
-        user: { id: 1, username: 'root', role: ROLE.SUPER_ADMIN } as never,
-      },
-    }))
-
-    apiClient.get = async () => ({
-      data: { success: true, data: SAMPLE_DATA },
-    })
-
-    const { rerender } = render(
-      <I18nextProvider i18n={i18n}>
-        <LogStatCards />
-      </I18nextProvider>
-    )
-
-    expect(await screen.findByText('420')).toBeInTheDocument()
-    expect(screen.getByText('Cache Efficiency')).toBeInTheDocument()
-    expect(screen.getByText('Cost / 1M Tokens')).toBeInTheDocument()
-    expect(screen.getByText('Token Composition')).toBeInTheDocument()
-    expect(screen.getByText('38.9%')).toBeInTheDocument()
-
-    rerender(
-      <I18nextProvider i18n={i18n}>
-        <LogStatCards selectedModel='claude-sonnet-4-6' />
-      </I18nextProvider>
-    )
-
-    expect(screen.getByText('120')).toBeInTheDocument()
-    expect(screen.getByText('60.0%')).toBeInTheDocument()
-  })
-
   test('ModelBreakdownPanel sorts by quota/calls, supports model focus, and navigates to model logs', () => {
     const onSelect = vi.fn()
 

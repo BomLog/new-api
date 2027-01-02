@@ -17,185 +17,105 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { VChart } from '@visactor/react-vchart'
-import { AreaChart, BarChart3, WalletCards } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useThemeCustomization } from '@/context/theme-customization-provider'
-import { useTheme } from '@/context/theme-provider'
-import {
-  CONSUMPTION_DISTRIBUTION_CHART_OPTIONS,
-  DEFAULT_TIME_GRANULARITY,
-} from '@/features/dashboard/constants'
-import { processChartData } from '@/features/dashboard/lib'
+import { useUsageMetrics } from '@/features/dashboard/hooks/use-dashboard-config'
 import type {
-  ConsumptionDistributionChartType,
-  QuotaDataItem,
+  DashboardChartPreferences,
+  ProcessedChartData,
+  UsageMetric,
 } from '@/features/dashboard/types'
-import { useThemeRadiusPx } from '@/lib/theme-radius'
-import type { TimeGranularity } from '@/lib/time'
+import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 
-let themeManagerPromise: Promise<
-  (typeof import('@visactor/vchart'))['ThemeManager']
-> | null = null
-
 interface ConsumptionDistributionChartProps {
-  data: QuotaDataItem[]
-  loading?: boolean
-  timeGranularity?: TimeGranularity
-  defaultChartType?: ConsumptionDistributionChartType
-}
-
-const CHART_TYPE_ICONS: Record<
-  ConsumptionDistributionChartType,
-  typeof BarChart3
-> = {
-  bar: BarChart3,
-  area: AreaChart,
+  charts: ProcessedChartData
+  preferences: DashboardChartPreferences
+  metric: UsageMetric
 }
 
 export function ConsumptionDistributionChart(
   props: ConsumptionDistributionChartProps
 ) {
   const { t } = useTranslation()
-  const { resolvedTheme } = useTheme()
+  const { resolvedTheme, themeReady } = useChartTheme()
   const { customization } = useThemeCustomization()
-  const chartRadius = useThemeRadiusPx(
-    '--radius-md',
-    `${customization.preset}:${customization.radius}`
+  const [view, setView] = useState<string>(
+    props.preferences.modelAnalyticsChart
   )
-  const [chartType, setChartType] = useState<ConsumptionDistributionChartType>(
-    props.defaultChartType ?? 'bar'
+  const [quotaView, setQuotaView] = useState<string>(
+    props.preferences.consumptionDistributionChart
   )
-  const [themeReady, setThemeReady] = useState(false)
-  const themeManagerRef = useRef<
-    (typeof import('@visactor/vchart'))['ThemeManager'] | null
-  >(null)
-  const timeGranularity = props.timeGranularity ?? DEFAULT_TIME_GRANULARITY
-
-  useEffect(() => {
-    if (props.defaultChartType) setChartType(props.defaultChartType)
-  }, [props.defaultChartType])
-
-  useEffect(() => {
-    const updateTheme = async () => {
-      setThemeReady(false)
-
-      if (!themeManagerPromise) {
-        themeManagerPromise = import('@visactor/vchart').then(
-          (m) => m.ThemeManager
-        )
-      }
-
-      const ThemeManager = await themeManagerPromise
-      themeManagerRef.current = ThemeManager
-      ThemeManager.setCurrentTheme(resolvedTheme === 'dark' ? 'dark' : 'light')
-      setThemeReady(true)
-    }
-
-    updateTheme()
-  }, [resolvedTheme])
-
-  const chartData = useMemo(
-    () =>
-      processChartData(
-        props.loading ? [] : props.data,
-        timeGranularity,
-        t,
-        chartRadius
-      ),
-    [props.data, props.loading, timeGranularity, t, chartRadius]
-  )
-  const spec = chartType === 'bar' ? chartData.spec_line : chartData.spec_area
-  const specType = typeof spec?.type === 'string' ? spec.type : chartType
-  const chartKey = [
-    chartType,
-    specType,
-    props.loading ? 'loading' : 'ready',
-    props.data.length,
-    resolvedTheme,
-    customization.preset,
-  ].join('-')
-
-  const summaryInsights = useMemo(() => {
-    if (props.loading || props.data.length === 0) {
-      return { modelCount: 0, bucketCount: 0 }
-    }
-    const models = new Set<string>()
-    const buckets = new Set<number>()
-    for (const item of props.data) {
-      if (item.model_name) models.add(item.model_name)
-      if (item.created_at) buckets.add(Number(item.created_at))
-    }
-    return { modelCount: models.size, bucketCount: buckets.size }
-  }, [props.data, props.loading])
-
+  const quota = props.metric === 'quota'
+  const active = quota ? quotaView : view
+  const metrics = useUsageMetrics()
+  const charts = props.charts
+  const tabs = [
+    ...(quota
+      ? [
+          { id: 'bar', label: t('Bar Chart'), spec: charts.spec_line },
+          { id: 'area', label: t('Area Chart'), spec: charts.spec_area },
+        ]
+      : [{ id: 'trend', label: t('Trend'), spec: charts.spec_model_line }]),
+    { id: 'proportion', label: t('Share'), spec: charts.spec_pie },
+    { id: 'top', label: t('Ranking'), spec: charts.spec_rank_bar },
+  ]
+  const selected = tabs.find((tab) => tab.id === active) ?? tabs[0]
   return (
-    <div className='bg-card overflow-hidden rounded-xl border'>
-      <div className='flex w-full flex-col gap-2 border-b px-4 py-3 sm:gap-3 sm:px-5 lg:flex-row lg:items-center lg:justify-between'>
-        <div className='flex flex-wrap items-center gap-2.5'>
-          <div className='bg-muted flex size-7 shrink-0 items-center justify-center rounded-md border'>
-            <WalletCards
-              className='text-foreground size-3.5'
-              aria-hidden='true'
-            />
-          </div>
-          <div>
-            <div className='flex flex-wrap items-center gap-2'>
-              <span className='text-sm font-semibold'>
-                {t('Quota Distribution')}
-              </span>
-              <span className='bg-muted text-foreground rounded-md border px-2 py-0.5 font-mono text-xs font-semibold tabular-nums'>
-                {t('Total:')} {chartData.totalQuotaDisplay}
-              </span>
-            </div>
-            {summaryInsights.modelCount > 0 ? (
-              <div className='text-muted-foreground mt-0.5 text-[11px]'>
-                {t('{{models}} active models across {{buckets}} time buckets', {
-                  models: summaryInsights.modelCount,
-                  buckets: summaryInsights.bucketCount,
-                })}
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        <div className='bg-muted/60 inline-flex h-8 w-full overflow-x-auto rounded-lg border p-0.5 sm:w-auto'>
-          {CONSUMPTION_DISTRIBUTION_CHART_OPTIONS.map((item) => {
-            const Icon = CHART_TYPE_ICONS[item.value]
-            return (
-              <button
-                key={item.value}
-                type='button'
-                onClick={() => setChartType(item.value)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
-                  chartType === item.value
-                    ? 'bg-background text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
+    <section className='bg-card min-w-0 overflow-hidden rounded-[min(1.5rem,var(--radius)*2.5)] border'>
+      <div className='flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-4 sm:py-3'>
+        <h3 className='text-sm font-semibold'>
+          {t('Model')} · {metrics[props.metric].title}
+        </h3>
+        <Tabs
+          className='max-w-full overflow-x-auto overflow-y-hidden'
+          value={active}
+          onValueChange={quota ? setQuotaView : setView}
+        >
+          <TabsList
+            className='rounded-3xl *:rounded-3xl'
+            aria-label={t('Chart type')}
+          >
+            {tabs.map((tab) => (
+              <TabsTrigger
+                key={tab.id}
+                value={tab.id}
+                className='px-2.5 text-xs'
               >
-                <Icon className='size-3.5' />
-                {t(item.labelKey)}
-              </button>
-            )
-          })}
-        </div>
+                {tab.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
       </div>
-
-      <div className='h-[300px] p-2 sm:h-[360px] sm:p-3'>
-        {themeReady && spec && (
+      <div
+        className='h-80 p-2 sm:h-96'
+        role='img'
+        aria-label={`${metrics[props.metric].title} · ${selected.label}`}
+      >
+        {themeReady ? (
           <VChart
-            key={chartKey}
+            key={[
+              active,
+              props.metric,
+              resolvedTheme,
+              customization.preset,
+            ].join('-')}
             spec={{
-              ...spec,
-              theme: resolvedTheme === 'dark' ? 'dark' : 'light',
+              ...selected.spec,
+              theme: resolvedTheme,
               background: 'transparent',
             }}
             option={VCHART_OPTION}
           />
+        ) : (
+          <Skeleton className='size-full' />
         )}
       </div>
-    </div>
+    </section>
   )
 }
